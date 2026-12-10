@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 use crate::aci::Aci;
-use crate::anonswap::{FetchError, Provider, fetch_dag};
+use crate::anonswap::{FetchConfig, FetchError, Provider, fetch_dag};
 use crate::clock::unix_s;
 use crate::consts::{
     CONTENT_EPOCH_S, PROVIDER_PREANNOUNCE_MIN, PUBLISH_JITTER_MAX_S, REPAIR_BACKOFF_MAX_MIN,
@@ -27,6 +27,7 @@ use crate::dht::OfferRequest;
 use crate::kdf::content_epoch;
 use crate::node::{Node, NodeError, dag_bytes_estimate};
 use crate::records::ProviderContact;
+use crate::sched::Priority;
 use crate::store::{Namespace, Retention, RootRecord, Store, StoreError};
 
 const OPEN: u64 = u64::MAX;
@@ -162,7 +163,13 @@ pub async fn seed_publication(node: &Node, root: Aci) -> Result<usize, NodeError
     let session = node.router().seed_session().await?;
     let mut key = Zeroizing::new([0u8; 32]);
     OsRng.fill_bytes(&mut *key);
-    let seed = Provider::new(node.store().clone(), key);
+    // Seeding is bulk traffic, below serving consumers.
+    let seed = Provider::shaped(
+        node.store().clone(),
+        key,
+        node.qos().clone(),
+        Priority::Bulk,
+    );
     seed.serve(&[root], unix_s());
     let contact = ProviderContact {
         signing_pub: session.local().signing_pub(),
@@ -303,7 +310,10 @@ pub async fn become_replica(
             root,
             epoch,
             &providers,
-            cfg.fetch,
+            FetchConfig {
+                priority: Priority::Bulk,
+                ..cfg.fetch.clone()
+            },
         )
         .await
         {
@@ -473,6 +483,7 @@ mod tests {
                 fetch: FetchConfig::default(),
                 quota_bytes: quota,
                 replication,
+                bandwidth: crate::sched::BandwidthConfig::unlimited(),
             };
             let (tx, rx) = mpsc::channel(16);
             let node = Arc::new(

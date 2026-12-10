@@ -16,5 +16,6 @@ pub mod node;
 pub mod pointer;
 pub mod records;
 pub mod replicate;
+pub mod sched;
 pub mod store;
 pub mod transport;

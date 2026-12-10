@@ -3,6 +3,18 @@
 //! Implements specification v1.1. Wire formats, chunk size, epochs and KDF contexts
 //! follow the spec byte for byte and are not configurable.
 
+/// `Debug` that prints only the type name: for types holding keys, ACIs, DHT keys or
+/// Destinations, which must never reach logs.
+macro_rules! redacted_debug {
+    ($($t:ty),*) => {$(
+        impl core::fmt::Debug for $t {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.write_str(concat!(stringify!($t), "(<redacted>)"))
+            }
+        }
+    )*};
+}
+
 pub mod aci;
 pub mod anonswap;
 pub mod clock;

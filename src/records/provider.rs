@@ -19,7 +19,7 @@ pub const LOCATOR_BYTES: usize = 92;
 const SIGNED_BYTES: usize = 174;
 
 /// How to reach a provider: its Destination signing key (→ `b33`) and Noise static key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ProviderContact {
     /// Ed25519 signing public key of the Provider Destination.
     pub signing_pub: [u8; 32],
@@ -146,7 +146,7 @@ pub fn build_provider_record(
 }
 
 /// A PROVIDER record whose format and signature have been verified.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ProviderRecord {
     /// Content epoch.
     pub epoch: u32,
@@ -344,3 +344,7 @@ mod tests {
         }
     }
 }
+
+redacted_debug!(ProviderContact);
+
+redacted_debug!(ProviderRecord);

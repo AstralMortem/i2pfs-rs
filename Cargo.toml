@@ -2,5 +2,65 @@
 name = "i2pfs"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
+description = "Anonymous, content-addressed distributed file system for the I2P network (spec v1.1)"
+license = "MIT"
+repository = "https://github.com/AstralMortem/i2pfs-rs"
+keywords = ["i2p", "anonymity", "dht", "p2p", "filesystem"]
+categories = ["network-programming", "cryptography"]
 
 [dependencies]
+argon2 = "0.5"
+blake3 = "1"
+chacha20poly1305 = "0.10"
+clap = { version = "4", features = ["derive", "env"] }
+curve25519-dalek = "4"
+data-encoding = "2"
+ed25519-dalek = { version = "2", features = ["hazmat", "rand_core"] }
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+rocksdb = { version = "0.25", default-features = false }
+sha2 = "0.10"
+snow = "0.9"
+subtle = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal", "fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[features]
+# In-memory I2P simulator for network tests (always on in unit tests).
+sim = []
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+unwrap_used = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+
+# Crypto (Argon2id, PoW, BLAKE3) is unusably slow unoptimized; keep our own code debuggable.
+[profile.dev.package."*"]
+opt-level = 3
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["test-util", "macros", "rt-multi-thread"] }

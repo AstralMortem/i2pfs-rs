@@ -5,4 +5,6 @@
 
 pub mod aci;
 pub mod consts;
+pub mod crypto;
+pub mod dag;
 pub mod kdf;

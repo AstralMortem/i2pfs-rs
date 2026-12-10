@@ -773,10 +773,18 @@ mod tests {
         let secret = Zeroizing::new(*node.secret);
         let peers_before = node.dht().table_len();
         node.shutdown().expect("shutdown");
+        drop(node);
         let started = tokio::time::Instant::now();
-        let node = Node::start(cfg(&dir, vec![]), router, secret, None)
-            .await
-            .expect("restart");
+        // Aborted background tasks release their store handles (and the DB lock) asynchronously.
+        let node = loop {
+            match Node::start(cfg(&dir, vec![]), router.clone(), secret.clone(), None).await {
+                Ok(n) => break n,
+                Err(NodeError::Store(_)) if started.elapsed() < Duration::from_secs(2) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(e) => panic!("restart: {e}"),
+            }
+        };
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "PoW comes from the cache"

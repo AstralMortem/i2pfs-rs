@@ -32,6 +32,10 @@ pub enum Namespace {
     Recipients = 4,
     /// Own publications and when their seed closed.
     Publications = 5,
+    /// Own Mutable Pointer channels: signing seed, last seq, current target.
+    Channels = 6,
+    /// Highest `(seq, target)` seen per subscribed channel (rollback protection).
+    Subscriptions = 7,
 }
 
 /// RocksDB-backed encrypted key-value store.

@@ -14,9 +14,10 @@ use i2pfs::aci::{Aci, decode_link, encode_link};
 use i2pfs::crypto::{decode_recipient_key, encode_recipient_key};
 use i2pfs::dht::OfferRequest;
 use i2pfs::node::{Local, Node, NodeConfig, ReadKey};
-use i2pfs::replicate;
+use i2pfs::records::{decode_channel, encode_channel};
 use i2pfs::store::{NodeSecret, create_key_file, generate_node_secret, read_key_file};
 use i2pfs::transport::{Destination, Router, SamConfig};
+use i2pfs::{pointer, replicate};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
@@ -83,6 +84,31 @@ enum Cmd {
     Recipient {
         #[command(subcommand)]
         action: RecipientCmd,
+    },
+    /// Mutable Pointers: channels that point at the latest version of something.
+    Mp {
+        #[command(subcommand)]
+        action: MpCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum MpCmd {
+    /// Create a channel and print its `i2pfsmp:` address.
+    New,
+    /// List your channels.
+    List,
+    /// Point one of your channels at a root.
+    Publish {
+        /// `i2pfsmp:` address of an owned channel.
+        channel: String,
+        /// `i2pfs:<aci>` of the new target.
+        aci: String,
+    },
+    /// Print the newest target of a channel.
+    Resolve {
+        /// `i2pfsmp:` address.
+        channel: String,
     },
 }
 
@@ -185,6 +211,7 @@ async fn run(cli: &Cli) -> Res {
     let tasks = [
         replicate::spawn_offer_handler(node.clone(), offers_rx),
         replicate::spawn_announcer(node.clone()),
+        pointer::spawn_republisher(node.clone()),
     ];
     let seeds = replicate::resume_publications(&node)?;
     let mut refresh = tokio::time::interval(Duration::from_secs(30 * 60));
@@ -270,6 +297,43 @@ async fn real_main() -> Res {
         Cmd::Recipient {
             action: RecipientCmd::New,
         } => print(&encode_recipient_key(&local(&cli)?.new_recipient_key()?))?,
+        Cmd::Mp { action: MpCmd::New } => {
+            print(&encode_channel(&pointer::new_channel(
+                local(&cli)?.store(),
+            )?))?;
+        }
+        Cmd::Mp {
+            action: MpCmd::List,
+        } => {
+            for c in pointer::channels(local(&cli)?.store())? {
+                print(&encode_channel(&c))?;
+            }
+        }
+        Cmd::Mp {
+            action: MpCmd::Publish { channel, aci },
+        } => {
+            let (channel, target) = (decode_channel(channel)?, parse_aci(aci)?);
+            let node = start(&cli, None).await?;
+            let result = pointer::publish_pointer(&node, &channel, &target).await;
+            node.shutdown()?;
+            let (seq, stored) = result?;
+            tracing::info!(seq, stored, "pointer published");
+        }
+        Cmd::Mp {
+            action: MpCmd::Resolve { channel },
+        } => {
+            let channel = decode_channel(channel)?;
+            let node = start(&cli, None).await?;
+            let result = pointer::resolve_pointer(&node, &channel).await;
+            node.shutdown()?;
+            match result? {
+                Some((seq, target)) => {
+                    print(&encode_link(&target, None))?;
+                    tracing::info!(seq, "resolved");
+                }
+                None => return Err("channel not found".into()),
+            }
+        }
         Cmd::Recipient {
             action: RecipientCmd::List,
         } => {

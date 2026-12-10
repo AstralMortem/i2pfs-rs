@@ -8,3 +8,4 @@ pub mod consts;
 pub mod crypto;
 pub mod dag;
 pub mod kdf;
+pub mod store;

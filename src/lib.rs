@@ -7,5 +7,7 @@ pub mod aci;
 pub mod consts;
 pub mod crypto;
 pub mod dag;
+pub mod identity;
 pub mod kdf;
+pub mod records;
 pub mod store;

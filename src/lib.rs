@@ -4,6 +4,7 @@
 //! follow the spec byte for byte and are not configurable.
 
 pub mod aci;
+pub mod anonswap;
 pub mod clock;
 pub mod consts;
 pub mod crypto;

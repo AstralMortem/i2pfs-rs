@@ -332,6 +332,7 @@ datagram_methods!(DhtSession, ClientSession);
 
 mod sealed {
     pub trait Sealed {}
+    pub trait SealedListener {}
     impl Sealed for super::DhtSession {}
     impl Sealed for super::ClientSession {}
 }
@@ -372,6 +373,31 @@ macro_rules! datagram_socket {
 
 datagram_socket!(DhtSession, ClientSession);
 accept_method!(ProviderSession, SeedSession);
+
+/// Sessions that accept inbound streams (Provider and Seed only).
+pub trait StreamListener: sealed::SealedListener + Send + Sync + 'static {
+    /// This session's public Destination.
+    fn local(&self) -> &Destination;
+    /// See [`ProviderSession::accept`].
+    fn accept(&self) -> impl Future<Output = Result<(Destination, Stream), TransportError>> + Send;
+}
+
+macro_rules! stream_listener {
+    ($($name:ident),*) => {$(
+        impl sealed::SealedListener for $name {}
+        impl StreamListener for $name {
+            fn local(&self) -> &Destination {
+                &self.0.local
+            }
+
+            fn accept(&self) -> impl Future<Output = Result<(Destination, Stream), TransportError>> + Send {
+                self.0.accept()
+            }
+        }
+    )*};
+}
+
+stream_listener!(ProviderSession, SeedSession);
 
 impl ClientSession {
     /// Opens a stream to a peer.

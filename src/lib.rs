@@ -12,6 +12,7 @@ pub mod dag;
 pub mod dht;
 pub mod identity;
 pub mod kdf;
+pub mod node;
 pub mod records;
 pub mod store;
 pub mod transport;

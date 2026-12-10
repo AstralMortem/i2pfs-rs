@@ -24,6 +24,12 @@ const NONCE_BYTES: usize = 24;
 pub enum Namespace {
     /// Per-root retention records.
     Roots = 1,
+    /// Node identity material: cached DHT PoW, provider Destination.
+    Identity = 2,
+    /// Persisted routing-table contacts.
+    Routing = 3,
+    /// Recipient X25519 secret keys of the local user.
+    Recipients = 4,
 }
 
 /// RocksDB-backed encrypted key-value store.

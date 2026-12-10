@@ -86,7 +86,7 @@ pub fn encode_root(
 }
 
 /// Validated view of a root block.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct RootView<'a> {
     /// Flag bits ([`FLAG_INLINE`]).
     pub flags: u8,
@@ -805,3 +805,5 @@ mod tests {
         }
     }
 }
+
+redacted_debug!(RootView<'_>);

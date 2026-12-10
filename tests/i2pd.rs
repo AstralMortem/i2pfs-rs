@@ -116,3 +116,78 @@ async fn client_datagram_reaches_dht_session() {
     assert_eq!(&got.0, client.local());
     assert_eq!(got.1, b"ping");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a running I2P router with tunnels; takes several minutes"]
+async fn two_nodes_publish_and_retrieve_over_i2p() {
+    use i2pfs::anonswap::FetchConfig;
+    use i2pfs::dht::DhtConfig;
+    use i2pfs::node::{Node, NodeConfig, ReadKey};
+    use i2pfs::replicate::ReplicationConfig;
+    use i2pfs::sched::BandwidthConfig;
+    use i2pfs::store::generate_node_secret;
+
+    let sam = ensure_i2pd();
+    let cfg = |dir: &tempfile::TempDir, bootstrap| NodeConfig {
+        data_dir: dir.path().to_path_buf(),
+        bootstrap,
+        // Both nodes agree on a lower PoW so the test does not spend minutes mining.
+        dht: DhtConfig {
+            pow_bits: 12,
+            ..DhtConfig::default()
+        },
+        fetch: FetchConfig::default(),
+        quota_bytes: 1 << 30,
+        replication: ReplicationConfig::default(),
+        bandwidth: BandwidthConfig::default(),
+    };
+    let (da, db) = (
+        tempfile::tempdir().expect("tmp"),
+        tempfile::tempdir().expect("tmp"),
+    );
+    let a = timeout(
+        SETUP,
+        Node::start(
+            cfg(&da, vec![]),
+            Router::Sam(sam),
+            generate_node_secret(),
+            None,
+        ),
+    )
+    .await
+    .expect("in time")
+    .expect("node a");
+    let b = timeout(
+        SETUP,
+        Node::start(
+            cfg(&db, vec![a.dht().contact().dest]),
+            Router::Sam(sam),
+            generate_node_secret(),
+            None,
+        ),
+    )
+    .await
+    .expect("in time")
+    .expect("node b");
+    assert!(b.dht().table_len() >= 1, "b admitted a");
+
+    let content: Vec<u8> = (0..100_000u32).map(|i| (i % 253) as u8).collect();
+    let (root, cap) = a.local().publish(&content[..], &[]).expect("publish");
+    a.refresh_served().expect("serve");
+    let stored = timeout(SETUP, a.announce(&root))
+        .await
+        .expect("in time")
+        .expect("announce");
+    assert!(stored >= 1, "PROVIDER record stored on {stored} routers");
+
+    let mut out = Vec::new();
+    let n = timeout(
+        Duration::from_secs(900),
+        b.retrieve(&root, ReadKey::Cap(cap), &mut out),
+    )
+    .await
+    .expect("in time")
+    .expect("retrieve over I2P");
+    assert_eq!(n, content.len() as u64);
+    assert_eq!(out, content);
+}

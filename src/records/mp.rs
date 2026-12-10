@@ -134,7 +134,7 @@ pub fn build_mp_record(
 }
 
 /// An MP_VALUE record verified without knowledge of the channel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct MpRecord {
     /// Long epoch.
     pub epoch: u32,
@@ -348,3 +348,5 @@ mod tests {
         }
     }
 }
+
+redacted_debug!(MpRecord);

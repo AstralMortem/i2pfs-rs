@@ -33,7 +33,8 @@ pub enum TransportError {
     #[error(transparent)]
     Io(#[from] io::Error),
     /// The bridge answered with a non-OK result.
-    #[error("SAM error {result}: {message}")]
+    // MESSAGE can quote addresses, so only the RESULT code is displayed.
+    #[error("SAM error {result}")]
     Sam {
         /// `RESULT=` value.
         result: String,

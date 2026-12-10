@@ -34,7 +34,7 @@ pub struct Contact {
 }
 
 /// Message bodies, one per registry entry.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Body {
     /// Liveness / certificate exchange.
@@ -128,7 +128,7 @@ impl Body {
 }
 
 /// One DHT RPC message.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Message {
     /// Request ID, echoed in the response.
     pub txid: u64,
@@ -478,3 +478,7 @@ mod tests {
         }
     }
 }
+
+redacted_debug!(Message);
+
+redacted_debug!(Body);

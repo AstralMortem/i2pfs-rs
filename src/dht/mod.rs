@@ -29,6 +29,7 @@ use crate::consts::{
 use crate::identity::{DhtCert, dht_signing_key, mine_dht_id};
 use crate::kdf::{content_epoch, long_epoch};
 use crate::records::{MpRecord, ProviderContact, ProviderRecord, blind_public, mp_dht_key};
+use crate::sched::{Class, Priority, Qos};
 use crate::transport::{ClientSession, DatagramSocket, Destination, DhtSession};
 
 use lookup::{LookupParams, Outcome, Reply, lookup};
@@ -144,13 +145,17 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Rpc<S> {
     socket: Arc<S>,
     pending: Mutex<HashMap<u64, (Destination, oneshot::Sender<Message>)>>,
+    qos: Arc<Qos>,
+    priority: Priority,
 }
 
 impl<S: DatagramSocket> Rpc<S> {
-    fn new(socket: Arc<S>) -> Self {
+    fn new(socket: Arc<S>, qos: Arc<Qos>, priority: Priority) -> Self {
         Self {
             socket,
             pending: Mutex::new(HashMap::new()),
+            qos,
+            priority,
         }
     }
 
@@ -166,6 +171,7 @@ impl<S: DatagramSocket> Rpc<S> {
         let raw = Message { txid, cert, body }.encode().ok()?;
         let (tx, rx) = oneshot::channel();
         lock(&self.pending).insert(txid, (to.clone(), tx));
+        self.qos.acquire(Class::Dht, self.priority, raw.len()).await;
         let started = Instant::now();
         let result = match self.socket.send_to(to, &raw).await {
             Ok(()) => tokio::time::timeout(wait, rx)
@@ -175,6 +181,7 @@ impl<S: DatagramSocket> Rpc<S> {
             Err(_) => None,
         };
         lock(&self.pending).remove(&txid);
+        self.qos.record_rpc(result.is_none());
         result.map(|m| (m, started.elapsed()))
     }
 
@@ -235,10 +242,11 @@ impl Dht {
         identity: DhtIdentity,
         cfg: DhtConfig,
         offers: Option<mpsc::Sender<OfferRequest>>,
+        qos: Arc<Qos>,
     ) -> Self {
         let session = Arc::new(session);
         let inner = Arc::new(Inner {
-            rpc: Rpc::new(session.clone()),
+            rpc: Rpc::new(session.clone(), qos, Priority::Maintenance),
             table: Mutex::new(RoutingTable::new(*identity.id(), unix_s())),
             identity,
             cfg,
@@ -250,6 +258,15 @@ impl Dht {
         let task = tokio::spawn(serve(session, weak));
         *lock(&inner._server) = Some(TaskGuard(task.abort_handle()));
         Self(inner)
+    }
+
+    /// Lookup parameters, with α capped at 1 while DHT RPCs are timing out.
+    fn lookup_params(&self) -> LookupParams {
+        let mut p = self.0.cfg.lookup_params();
+        if self.0.rpc.qos.congested().dht {
+            p.alpha_max = 1;
+        }
+        p
     }
 
     /// Our `DHT_ID`.
@@ -358,7 +375,7 @@ impl Dht {
             target,
             seeds,
             Some(self.id()),
-            self.0.cfg.lookup_params(),
+            self.lookup_params(),
             move |peer| {
                 let me = me.clone();
                 async move { me.query_find_node(peer, target).await }
@@ -428,7 +445,13 @@ impl Dht {
     #[must_use]
     pub fn client(&self, session: ClientSession) -> ClientDht {
         let session = Arc::new(session);
-        let rpc = Arc::new(Rpc::new(session.clone()));
+        // shortcut: all content RPCs are charged as Interactive; announcements and replication
+        // lookups would be P3/P4 if the caller passed its purpose.
+        let rpc = Arc::new(Rpc::new(
+            session.clone(),
+            self.0.rpc.qos.clone(),
+            Priority::Interactive,
+        ));
         let weak = Arc::downgrade(&rpc);
         let task = tokio::spawn(async move {
             while let Ok((from, raw)) = session.recv_from().await {
@@ -475,6 +498,12 @@ async fn serve(session: Arc<DhtSession>, inner: Weak<Inner>) {
                     body,
                 };
                 if let Ok(raw) = reply.encode() {
+                    let prio = if matches!(reply.body, Body::Result(_)) {
+                        Priority::Control
+                    } else {
+                        Priority::Maintenance
+                    };
+                    dht.0.rpc.qos.acquire(Class::Dht, prio, raw.len()).await;
                     let _ = dht.0.rpc.socket.send_to(&from, &raw).await;
                 }
             }
@@ -600,7 +629,7 @@ impl ClientDht {
             key,
             seeds,
             None,
-            dht.0.cfg.lookup_params(),
+            dht.lookup_params(),
             move |peer| {
                 let (rpc, d, body, parse) =
                     (rpc.clone(), table_dht.clone(), body.clone(), parse.clone());

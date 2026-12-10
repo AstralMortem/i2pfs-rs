@@ -23,6 +23,7 @@ use crate::consts::{
 };
 use crate::dag::{leaf_acis, parse_root};
 use crate::kdf::content_epoch;
+use crate::sched::{Class, Priority, Qos};
 use crate::store::Store;
 use crate::transport::StreamListener;
 
@@ -35,6 +36,8 @@ pub struct Provider {
     roots: Mutex<HashMap<[u8; 32], (Aci, u32)>>,
     slots: Arc<Semaphore>,
     completions: AtomicUsize,
+    qos: Arc<Qos>,
+    priority: Priority,
 }
 
 impl Provider {
@@ -57,7 +60,25 @@ impl Provider {
             roots: Mutex::new(HashMap::new()),
             slots: Arc::new(Semaphore::new(limit)),
             completions: AtomicUsize::new(0),
+            qos: Arc::new(Qos::unlimited()),
+            priority: Priority::Serving,
         })
+    }
+
+    /// A provider whose `BLOCK`s are charged to the upload quota at `priority`
+    /// (`Serving` for the Provider session, `Bulk` for seeds).
+    #[must_use]
+    pub fn shaped(
+        store: Arc<Store>,
+        noise_static: Zeroizing<[u8; 32]>,
+        qos: Arc<Qos>,
+        priority: Priority,
+    ) -> Arc<Self> {
+        let mut p = Self::with_session_limit(store, noise_static, ANONSWAP_MAX_INBOUND_SESSIONS);
+        let me = Arc::get_mut(&mut p).expect("freshly created");
+        me.qos = qos;
+        me.priority = priority;
+        p
     }
 
     /// Sessions that received every block of their DAG (a seed's completed replicas).
@@ -288,9 +309,13 @@ impl Provider {
             }
             if let Some(aci) = queue.pop_front() {
                 let mut out = Vec::new();
-                if self.answer(members, &aci, &mut out) {
+                let prio = if self.answer(members, &aci, &mut out) {
                     served.insert(aci);
-                }
+                    self.priority
+                } else {
+                    Priority::Control
+                };
+                self.qos.acquire(Class::Upload, prio, out.len()).await;
                 chan.send(&out).await?;
                 idle_end = Instant::now() + Duration::from_secs(ANONSWAP_IDLE_TIMEOUT_S);
                 continue;

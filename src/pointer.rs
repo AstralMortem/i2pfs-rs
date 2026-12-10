@@ -254,6 +254,7 @@ mod tests {
                 fetch: FetchConfig::default(),
                 quota_bytes: 1 << 30,
                 replication: ReplicationConfig::default(),
+                bandwidth: crate::sched::BandwidthConfig::unlimited(),
             };
             nodes.push((
                 dir,

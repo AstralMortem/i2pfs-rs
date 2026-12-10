@@ -178,6 +178,7 @@ async fn start(cli: &Cli, offers: Option<mpsc::Sender<OfferRequest>>) -> Res<Nod
         fetch: i2pfs::anonswap::FetchConfig::default(),
         quota_bytes: cli.quota_gib << 30,
         replication: i2pfs::replicate::ReplicationConfig::default(),
+        bandwidth: i2pfs::sched::BandwidthConfig::default(),
     };
     let router = Router::Sam(SamConfig {
         control: cli.sam,

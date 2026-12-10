@@ -539,3 +539,42 @@ async fn no_progress_stalls_the_retrieval() {
     .await;
     assert!(matches!(res, Err(FetchError::Stalled)));
 }
+
+#[tokio::test(start_paused = true)]
+async fn shaped_provider_respects_upload_quota() {
+    use crate::sched::{BandwidthConfig, Priority, Qos};
+    let r = router();
+    let (publisher, consumer) = (node(), node());
+    let root = publish(&publisher.store, 6 * CHUNK_SIZE);
+    let qos = Arc::new(Qos::new(BandwidthConfig {
+        upload_kib_s: 16,
+        ..BandwidthConfig::unlimited()
+    }));
+    let provider = Provider::shaped(
+        publisher.store.clone(),
+        Zeroizing::new([13; 32]),
+        qos,
+        Priority::Serving,
+    );
+    provider.serve(&[root], unix_s());
+    let (session, _) = r.provider_session(None).await.expect("session");
+    let contact = ProviderContact {
+        signing_pub: session.local().signing_pub(),
+        noise_static: provider.noise_public(),
+    };
+    provider.spawn_acceptor(session);
+    let start = tokio::time::Instant::now();
+    fetch_dag(
+        &consumer.store,
+        client(&r).await,
+        root,
+        epoch(),
+        &[contact],
+        FetchConfig::default(),
+    )
+    .await
+    .expect("fetch");
+    // 6 leaves ≈ 197 KB; a 3-block burst is free, the rest drains at 16 KiB/s ≈ 6 s.
+    let secs = start.elapsed().as_secs_f64();
+    assert!(secs >= 5.5, "finished in {secs:.1} s, quota not applied");
+}

@@ -23,6 +23,7 @@ use crate::dht::{ClientDht, Dht, DhtConfig, DhtIdentity, OfferRequest};
 use crate::identity::{dht_signing_key, provider_noise_static, provider_period, provider_secret};
 use crate::kdf::{content_epoch, long_epoch};
 use crate::records::{ProviderContact, build_provider_record};
+use crate::sched::{Priority, Qos};
 use crate::store::{Namespace, NodeSecret, Retention, RootRecord, Store, StoreError};
 use crate::transport::{
     ClientSession, Destination, PrivateDestination, Router, TransportError, b33_address,
@@ -48,6 +49,8 @@ pub struct NodeConfig {
     pub quota_bytes: u64,
     /// Replication and announcement policy.
     pub replication: crate::replicate::ReplicationConfig,
+    /// Bandwidth quotas.
+    pub bandwidth: crate::sched::BandwidthConfig,
 }
 
 /// Node failure.
@@ -307,6 +310,7 @@ pub struct Node {
     secret: NodeSecret,
     local: Local,
     store: Arc<Store>,
+    qos: Arc<Qos>,
     router: Router,
     dht: Dht,
     provider: Arc<Provider>,
@@ -332,12 +336,14 @@ impl Node {
     /// # Errors
     /// [`NodeError`]; notably [`NodeError::B33Unsupported`].
     pub async fn start(
-        cfg: NodeConfig,
+        mut cfg: NodeConfig,
         router: Router,
         secret: NodeSecret,
         offers: Option<mpsc::Sender<OfferRequest>>,
     ) -> Result<Self, NodeError> {
         let local = Local::open(&cfg.data_dir, &secret, cfg.quota_bytes)?;
+        let qos = Arc::new(Qos::new(cfg.bandwidth));
+        cfg.fetch.qos = qos.clone();
         let store = local.store.clone();
         let now = unix_s();
 
@@ -350,7 +356,7 @@ impl Node {
             cfg.dht.pow_bits,
         )
         .await?;
-        let dht = Dht::start(dht_session, identity, cfg.dht, offers);
+        let dht = Dht::start(dht_session, identity, cfg.dht, offers, qos.clone());
 
         let period = provider_period(content_epoch(now));
         let saved = Self::saved_provider_dest(&store, period)?;
@@ -365,7 +371,12 @@ impl Node {
         let signing_pub = provider_session.local().signing_pub();
         Self::check_b33(&router, &signing_pub).await?;
 
-        let provider = Provider::new(store.clone(), provider_noise_static(&secret, period));
+        let provider = Provider::shaped(
+            store.clone(),
+            provider_noise_static(&secret, period),
+            qos.clone(),
+            Priority::Serving,
+        );
         let contact = ProviderContact {
             signing_pub,
             noise_static: provider.noise_public(),
@@ -377,6 +388,7 @@ impl Node {
             secret,
             local,
             store,
+            qos,
             router,
             dht,
             provider,
@@ -465,6 +477,12 @@ impl Node {
     #[must_use]
     pub fn dht(&self) -> &Dht {
         &self.dht
+    }
+
+    /// The node's bandwidth shaper.
+    #[must_use]
+    pub const fn qos(&self) -> &Arc<Qos> {
+        &self.qos
     }
 
     /// Settings.
@@ -580,7 +598,7 @@ impl Node {
                 *root,
                 epoch,
                 &providers,
-                self.cfg.fetch,
+                self.cfg.fetch.clone(),
             )
             .await?;
         }
@@ -661,6 +679,7 @@ mod tests {
             fetch: FetchConfig::default(),
             quota_bytes: 1 << 30,
             replication: crate::replicate::ReplicationConfig::default(),
+            bandwidth: crate::sched::BandwidthConfig::unlimited(),
         }
     }
 

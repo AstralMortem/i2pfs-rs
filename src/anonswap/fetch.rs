@@ -19,11 +19,14 @@ use crate::consts::{
 };
 use crate::dag::{parse_index, parse_root, verify_block};
 use crate::records::ProviderContact;
+use crate::sched::{Class, Priority, Qos};
 use crate::store::{Store, StoreError};
+
+const MAX_LEAF_BYTES: usize = CHUNK_SIZE + crate::consts::AEAD_TAG_BYTES;
 use crate::transport::ClientSession;
 
 /// Fetch tuning; defaults are the spec constants.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone)]
 pub struct FetchConfig {
     /// Providers used at once.
     pub parallel_providers: usize,
@@ -33,6 +36,18 @@ pub struct FetchConfig {
     pub stall_timeout: Duration,
     /// Session lifetime cap; the session is reopened after it.
     pub session_max: Duration,
+    /// Shaper charged for every WANT (expected inbound bytes).
+    pub qos: Arc<Qos>,
+    /// `Interactive` for the user's retrievals (download quota), `Bulk` for replication.
+    pub priority: Priority,
+}
+
+impl std::fmt::Debug for FetchConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FetchConfig")
+            .field("priority", &self.priority)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for FetchConfig {
@@ -42,6 +57,8 @@ impl Default for FetchConfig {
             stage_timeout: Duration::from_secs(ANONSWAP_STAGE_TIMEOUT_S),
             stall_timeout: Duration::from_secs(ANONSWAP_RETRIEVAL_DEADLINE_S),
             session_max: Duration::from_secs(ANONSWAP_SESSION_MAX_S),
+            qos: Arc::new(Qos::unlimited()),
+            priority: Priority::Interactive,
         }
     }
 }
@@ -133,13 +150,16 @@ async fn run_worker(
     mut cmds: mpsc::Receiver<Cmd>,
     events: mpsc::Sender<(usize, Event)>,
     session_max: Duration,
+    qos: Arc<Qos>,
 ) {
     let send = |e| {
         let events = events.clone();
         async move { events.send((id, e)).await.is_ok() }
     };
     let result: Result<bool, SessionError> = async {
-        let stream = client.connect_b33(&contact.signing_pub).await.map_err(|_| SessionError::Closed)?;
+        let stream = client.connect_b33(&contact.signing_pub).await;
+        qos.record_connect(stream.is_err());
+        let stream = stream.map_err(|_| SessionError::Closed)?;
         let mut payload = Vec::new();
         Frame::Want(first).encode_into(&mut payload);
         let (mut chan, reply) = initiate(stream, &root, epoch, &contact.noise_static, &payload).await?;
@@ -255,6 +275,7 @@ impl Fetch<'_> {
             rx,
             self.events_tx.clone(),
             self.cfg.session_max,
+            self.cfg.qos.clone(),
         ));
         self.workers.insert(
             id,
@@ -299,6 +320,15 @@ impl Fetch<'_> {
             if batch.is_empty() {
                 continue;
             }
+            let class = if self.cfg.priority == Priority::Bulk {
+                Class::Replication
+            } else {
+                Class::Download
+            };
+            self.cfg
+                .qos
+                .acquire(class, self.cfg.priority, batch.len() * MAX_LEAF_BYTES)
+                .await;
             let w = self.workers.get_mut(&id).expect("listed");
             let now = Instant::now();
             w.inflight.extend(batch.iter().map(|a| (*a, now)));
@@ -494,6 +524,7 @@ pub async fn fetch_dag(
     cfg: FetchConfig,
 ) -> Result<FetchStats, FetchError> {
     let (events_tx, mut events) = mpsc::channel(64);
+    let (tick, stall) = (cfg.stage_timeout / 4, cfg.stall_timeout);
     let mut f = Fetch {
         store,
         client,
@@ -513,7 +544,6 @@ pub async fn fetch_dag(
     };
     f.want(root)?;
     let mut progress = Instant::now();
-    let tick = cfg.stage_timeout / 4;
     loop {
         if f.needed.is_empty() && f.workers.values().all(|w| w.inflight.is_empty()) {
             for w in f.workers.values() {
@@ -525,7 +555,7 @@ pub async fn fetch_dag(
         if f.is_unsatisfiable() {
             return Err(FetchError::Unavailable);
         }
-        if progress.elapsed() >= cfg.stall_timeout {
+        if progress.elapsed() >= stall {
             return Err(FetchError::Stalled);
         }
         let Ok(next) = tokio::time::timeout(tick, events.recv()).await else {

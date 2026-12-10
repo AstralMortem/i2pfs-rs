@@ -25,7 +25,13 @@ async fn node(router: &Router, bits: u32) -> Dht {
     let mut secret = [0u8; 32];
     OsRng.fill_bytes(&mut secret);
     let id = DhtIdentity::mine(&secret, long_epoch(unix_s()), session.local(), bits);
-    Dht::start(session, id, cfg(), None)
+    Dht::start(
+        session,
+        id,
+        cfg(),
+        None,
+        Arc::new(crate::sched::Qos::unlimited()),
+    )
 }
 
 async fn network(n: usize) -> (Router, Vec<Dht>) {
@@ -152,6 +158,7 @@ async fn peers_without_enough_work_are_not_admitted() {
                 ..cfg()
             },
             None,
+            Arc::new(crate::sched::Qos::unlimited()),
         )
     };
     // Mine at 0 bits and retry until the nonce happens to have < 12 bits of work.
@@ -163,7 +170,13 @@ async fn peers_without_enough_work_are_not_admitted() {
         let (_, work) =
             crate::identity::dht_id_attempt(id.public().as_bytes(), id.epoch(), id.pow_nonce());
         if work < 12 {
-            break Dht::start(session, id, cfg(), None);
+            break Dht::start(
+                session,
+                id,
+                cfg(),
+                None,
+                Arc::new(crate::sched::Qos::unlimited()),
+            );
         }
     };
     assert!(!strict.admit(&weak.contact().dest).await);

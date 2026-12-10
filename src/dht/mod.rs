@@ -273,6 +273,15 @@ impl Dht {
         lock(&self.0.table).len()
     }
 
+    /// Destinations of every verified peer, for persisting the table.
+    #[must_use]
+    pub fn peers(&self) -> Vec<Destination> {
+        lock(&self.0.table)
+            .entries()
+            .map(|e| e.contact.dest.clone())
+            .collect()
+    }
+
     /// The `n` known peers closest to `target`.
     #[must_use]
     pub fn closest(&self, target: &[u8; 32], n: usize) -> Vec<Contact> {
@@ -608,6 +617,12 @@ impl ClientDht {
         let mut t = lock(&dht.0.table);
         out.failed.iter().for_each(|id| t.record_failure(id));
         out
+    }
+
+    /// The Client session this instance sends from (also used for the fetch streams).
+    #[must_use]
+    pub fn session(&self) -> Arc<ClientSession> {
+        self.rpc.socket.clone()
     }
 
     /// Finds up to [`DHT_MIN_PROVIDERS`]+ verified providers of `root` in `epoch`, deduplicated.

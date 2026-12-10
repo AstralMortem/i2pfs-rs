@@ -231,19 +231,9 @@ impl Fetch<'_> {
 
     /// Queues the children of a root or index block.
     fn expand(&mut self, aci: &Aci, block: &[u8]) -> Result<(), FetchError> {
-        let links = match aci.codec() {
-            Codec::Root => {
-                let view = parse_root(block).map_err(|_| FetchError::Malformed)?;
-                if view.is_inline() {
-                    Vec::new()
-                } else {
-                    view.links().map_err(|_| FetchError::Malformed)?
-                }
-            }
-            Codec::Index => parse_index(block).map_err(|_| FetchError::Malformed)?.links,
-            Codec::Raw => Vec::new(),
-        };
-        links.into_iter().try_for_each(|l| self.want(l))
+        children(aci, block)?
+            .into_iter()
+            .try_for_each(|l| self.want(l))
     }
 
     fn spawn_worker(&mut self, first: Vec<Aci>) {
@@ -451,6 +441,44 @@ impl Fetch<'_> {
         }) || (candidates.is_empty()
             && (!self.needed.is_empty() || self.workers.values().any(|w| !w.inflight.is_empty())))
     }
+}
+
+/// Child links of a root or index block (none for leaves and inline roots).
+fn children(aci: &Aci, block: &[u8]) -> Result<Vec<Aci>, FetchError> {
+    match aci.codec() {
+        Codec::Root => {
+            let view = parse_root(block).map_err(|_| FetchError::Malformed)?;
+            if view.is_inline() {
+                Ok(Vec::new())
+            } else {
+                view.links().map_err(|_| FetchError::Malformed)
+            }
+        }
+        Codec::Index => Ok(parse_index(block).map_err(|_| FetchError::Malformed)?.links),
+        Codec::Raw => Ok(Vec::new()),
+    }
+}
+
+/// Blocks of `root`'s DAG not yet stored locally (as far as the stored part reveals).
+///
+/// # Errors
+/// [`FetchError::Store`] or [`FetchError::Malformed`].
+pub fn missing(store: &Store, root: &Aci) -> Result<Vec<Aci>, FetchError> {
+    let mut out = Vec::new();
+    let mut stack = vec![*root];
+    while let Some(aci) = stack.pop() {
+        if aci.codec() == Codec::Raw {
+            if !store.blocks.contains(&aci)? {
+                out.push(aci);
+            }
+            continue;
+        }
+        match store.blocks.get(&aci)? {
+            Some(block) => stack.extend(children(&aci, &block)?),
+            None => out.push(aci),
+        }
+    }
+    Ok(out)
 }
 
 /// Pulls the DAG of `root` into `store` from `providers` over streams of `client`.

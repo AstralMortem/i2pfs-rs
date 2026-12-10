@@ -1,0 +1,4 @@
+//! I2PFS: an anonymous, content-addressed distributed file system for the I2P network.
+//!
+//! Implements specification v1.1. Wire formats, chunk size, epochs and KDF contexts
+//! follow the spec byte for byte and are not configurable.

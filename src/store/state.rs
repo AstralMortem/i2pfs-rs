@@ -30,6 +30,8 @@ pub enum Namespace {
     Routing = 3,
     /// Recipient X25519 secret keys of the local user.
     Recipients = 4,
+    /// Own publications and when their seed closed.
+    Publications = 5,
 }
 
 /// RocksDB-backed encrypted key-value store.

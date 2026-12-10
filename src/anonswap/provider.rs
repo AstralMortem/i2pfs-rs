@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -33,6 +34,7 @@ pub struct Provider {
     noise_static: Zeroizing<[u8; 32]>,
     roots: Mutex<HashMap<[u8; 32], (Aci, u32)>>,
     slots: Arc<Semaphore>,
+    completions: AtomicUsize,
 }
 
 impl Provider {
@@ -54,7 +56,14 @@ impl Provider {
             noise_static,
             roots: Mutex::new(HashMap::new()),
             slots: Arc::new(Semaphore::new(limit)),
+            completions: AtomicUsize::new(0),
         })
+    }
+
+    /// Sessions that received every block of their DAG (a seed's completed replicas).
+    #[must_use]
+    pub fn completions(&self) -> usize {
+        self.completions.load(Ordering::Relaxed)
     }
 
     /// Noise static public key, published in locators.
@@ -120,11 +129,13 @@ impl Provider {
         set
     }
 
-    fn answer(&self, members: &HashSet<Aci>, aci: &Aci, out: &mut Vec<u8>) {
+    /// Appends the answer to `aci`; true if it was a `BLOCK`.
+    fn answer(&self, members: &HashSet<Aci>, aci: &Aci, out: &mut Vec<u8>) -> bool {
         let block = members
             .contains(aci)
             .then(|| self.store.blocks.get(aci).ok().flatten())
             .flatten();
+        let found = block.is_some();
         match block {
             Some(data) => Frame::Block {
                 aci: *aci,
@@ -137,6 +148,7 @@ impl Provider {
             }
             .encode_into(out),
         }
+        found
     }
 
     fn touch(&self, root: &Aci) {
@@ -169,6 +181,7 @@ impl Provider {
             HashSet::new()
         };
         let mut queue = VecDeque::new();
+        let mut served = HashSet::new();
         let mut early_close = permit.is_none();
         let reply = |payload: &[u8]| {
             let mut out = Vec::new();
@@ -190,9 +203,12 @@ impl Provider {
             // The root (≤ 40 KiB) usually fits in message 2: a 0-RTT answer.
             while let Some(aci) = queue.front() {
                 let mut next = Vec::new();
-                self.answer(&members, aci, &mut next);
+                let found = self.answer(&members, aci, &mut next);
                 if out.len() + next.len() > MAX_PLAINTEXT {
                     break;
+                }
+                if found {
+                    served.insert(*aci);
                 }
                 out.extend_from_slice(&next);
                 queue.pop_front();
@@ -211,7 +227,12 @@ impl Provider {
             return;
         }
         self.touch(&root);
-        let _ = self.session_loop(&mut chan, &members, queue).await;
+        let _ = self
+            .session_loop(&mut chan, &members, queue, &mut served)
+            .await;
+        if members.iter().all(|m| served.contains(m)) {
+            self.completions.fetch_add(1, Ordering::Relaxed);
+        }
         drop(permit);
     }
 
@@ -250,6 +271,7 @@ impl Provider {
         chan: &mut Channel<S>,
         members: &HashSet<Aci>,
         mut queue: VecDeque<Aci>,
+        served: &mut HashSet<Aci>,
     ) -> Result<(), super::session::SessionError> {
         let session_end = Instant::now() + Duration::from_secs(ANONSWAP_SESSION_MAX_S);
         let mut idle_end = Instant::now() + Duration::from_secs(ANONSWAP_IDLE_TIMEOUT_S);
@@ -266,7 +288,9 @@ impl Provider {
             }
             if let Some(aci) = queue.pop_front() {
                 let mut out = Vec::new();
-                self.answer(members, &aci, &mut out);
+                if self.answer(members, &aci, &mut out) {
+                    served.insert(aci);
+                }
                 chan.send(&out).await?;
                 idle_end = Instant::now() + Duration::from_secs(ANONSWAP_IDLE_TIMEOUT_S);
                 continue;

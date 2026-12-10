@@ -14,5 +14,6 @@ pub mod identity;
 pub mod kdf;
 pub mod node;
 pub mod records;
+pub mod replicate;
 pub mod store;
 pub mod transport;

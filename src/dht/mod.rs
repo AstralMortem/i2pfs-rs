@@ -282,6 +282,13 @@ impl Dht {
             .collect()
     }
 
+    /// Replication candidates from the routing table (not near any content key).
+    #[must_use]
+    pub fn replication_candidates(&self, n: usize, exclude: &HashSet<[u8; 32]>) -> Vec<Contact> {
+        let jitter = || f64::from(OsRng.next_u32()) / f64::from(u32::MAX) * 2.0 - 1.0;
+        lock(&self.0.table).replication_candidates(n, exclude, unix_s(), jitter)
+    }
+
     /// The `n` known peers closest to `target`.
     #[must_use]
     pub fn closest(&self, target: &[u8; 32], n: usize) -> Vec<Contact> {

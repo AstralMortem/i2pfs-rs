@@ -74,6 +74,8 @@ pub struct Entry {
     pub epoch: u32,
     /// Unix seconds of the last successful exchange.
     pub last_seen: u64,
+    /// Unix seconds of admission (age = stability).
+    pub first_seen: u64,
     /// Round-trip estimate.
     pub rtt: RttEstimator,
     /// Consecutive failures.
@@ -151,6 +153,7 @@ impl RoutingTable {
             contact,
             epoch,
             last_seen: now,
+            first_seen: now,
             rtt: RttEstimator::default(),
             fail_count: 0,
         });
@@ -264,6 +267,40 @@ impl RoutingTable {
             self.refreshed[i] = now;
         }
         out
+    }
+
+    /// Replication candidates: at most one per bucket (its oldest healthy entry), scored by
+    /// uptime and speed with ±15 % jitter so the choice cannot fingerprint the publisher.
+    /// `jitter` returns values in `[-1, 1]`.
+    pub fn replication_candidates(
+        &self,
+        n: usize,
+        exclude: &std::collections::HashSet<[u8; 32]>,
+        now: u64,
+        mut jitter: impl FnMut() -> f64,
+    ) -> Vec<Contact> {
+        let mut scored: Vec<(f64, Contact)> = self
+            .buckets
+            .iter()
+            .filter_map(|b| {
+                b.iter()
+                    .filter(|e| !exclude.contains(&e.contact.id) && e.fail_count == 0)
+                    .min_by_key(|e| e.first_seen)
+            })
+            .map(|e| {
+                let age_h = now.saturating_sub(e.first_seen) as f64 / 3600.0;
+                let uptime = (age_h / 48.0).min(1.0);
+                let srtt_ms = e.rtt.srtt().map_or(5_000.0, |d| d.as_secs_f64() * 1000.0);
+                let speed = 1.0 - (srtt_ms / 5_000.0).min(1.0);
+                let base = 0.6 * uptime + 0.4 * speed;
+                (
+                    base * (1.0 + crate::consts::REPLICATION_SCORE_JITTER * jitter()),
+                    e.contact.clone(),
+                )
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+        scored.into_iter().take(n).map(|(_, c)| c).collect()
     }
 
     /// All entries, for persistence.
@@ -403,6 +440,32 @@ mod tests {
             r.observe(Duration::from_secs(40));
         }
         assert_eq!(r.rpc_timeout(), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn candidates_spread_over_buckets_and_prefer_old_peers() {
+        let mut t = RoutingTable::new([0; 32], 0);
+        // Two peers in bucket 0 (old and new), one in bucket 1, one failing in bucket 2.
+        t.admit(contact(id_with_prefix(0x80, 1)), 1, 0);
+        t.admit(contact(id_with_prefix(0x81, 2)), 1, 100_000);
+        t.admit(contact(id_with_prefix(0x40, 3)), 1, 50_000);
+        t.admit(contact(id_with_prefix(0x20, 4)), 1, 0);
+        t.record_failure(&id_with_prefix(0x20, 4));
+        let none = std::collections::HashSet::new();
+        let c = t.replication_candidates(10, &none, 200_000, || 0.0);
+        let ids: Vec<u8> = c.iter().map(|c| c.id[1]).collect();
+        assert_eq!(
+            ids,
+            [1, 3],
+            "one per bucket, oldest first, failing peers skipped"
+        );
+        let excl = std::collections::HashSet::from([id_with_prefix(0x80, 1)]);
+        let c = t.replication_candidates(10, &excl, 200_000, || 0.0);
+        assert!(
+            c.iter().any(|c| c.id[1] == 2),
+            "excluded oldest replaced by the next in its bucket"
+        );
+        assert_eq!(t.replication_candidates(1, &none, 200_000, || 0.0).len(), 1);
     }
 
     #[test]

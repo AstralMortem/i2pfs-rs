@@ -13,6 +13,7 @@ pub mod dht;
 pub mod identity;
 pub mod kdf;
 pub mod node;
+pub mod pointer;
 pub mod records;
 pub mod replicate;
 pub mod store;

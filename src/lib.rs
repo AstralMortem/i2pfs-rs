@@ -4,9 +4,11 @@
 //! follow the spec byte for byte and are not configurable.
 
 pub mod aci;
+pub mod clock;
 pub mod consts;
 pub mod crypto;
 pub mod dag;
+pub mod dht;
 pub mod identity;
 pub mod kdf;
 pub mod records;

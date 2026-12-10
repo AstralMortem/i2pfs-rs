@@ -2,5 +2,37 @@
 name = "i2pfs"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
+description = "Anonymous, content-addressed distributed file system for the I2P network (spec v1.1)"
+license = "MIT"
+repository = "https://github.com/AstralMortem/i2pfs-rs"
+keywords = ["i2p", "anonymity", "dht", "p2p", "filesystem"]
+categories = ["network-programming", "cryptography"]
 
 [dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+unwrap_used = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+
+# Crypto (Argon2id, PoW, BLAKE3) is unusably slow unoptimized; keep our own code debuggable.
+[profile.dev.package."*"]
+opt-level = 3

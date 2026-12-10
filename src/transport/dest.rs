@@ -14,7 +14,6 @@ const CERT_TYPE_KEY: u8 = 5;
 const SIG_TYPE_ED25519: u16 = 7;
 const SIG_TYPE_REDDSA_BLINDED: u8 = 11;
 const SIG_TYPE_ED25519_U8: u8 = 7;
-const ENC_TYPE_X25519: u16 = 4;
 /// Length of a sig-type-7 / enc-type-4 Destination (384 + 3 + 4).
 pub const DESTINATION_BYTES: usize = KEYS_BYTES + 3 + 4;
 
@@ -34,12 +33,12 @@ pub enum DestError {
     /// Bad Base64 or truncated bytes.
     #[error("malformed destination")]
     Malformed,
-    /// Not EdDSA-SHA512-Ed25519 with ECIES-X25519 (required by I2PFS).
+    /// Not an EdDSA-SHA512-Ed25519 (type 7) Destination, as I2PFS requires.
     #[error("unsupported destination key types")]
     KeyTypes,
 }
 
-/// A public I2P Destination with Ed25519 signing (type 7) and X25519 encryption (type 4).
+/// A public I2P Destination with Ed25519 signing (type 7).
 ///
 /// `Debug` is redacted: Destinations never go into logs.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -75,8 +74,9 @@ impl Destination {
             return Err(DestError::KeyTypes);
         }
         let sig = u16::from_be_bytes([b[KEYS_BYTES + 3], b[KEYS_BYTES + 4]]);
-        let enc = u16::from_be_bytes([b[KEYS_BYTES + 5], b[KEYS_BYTES + 6]]);
-        if sig != SIG_TYPE_ED25519 || enc != ENC_TYPE_X25519 {
+        // The cert's crypto type is the legacy (unused) Destination key, 0 on i2pd; X25519
+        // is selected per LeaseSet with `i2cp.leaseSetEncType=4`, so only the sig type matters.
+        if sig != SIG_TYPE_ED25519 {
             return Err(DestError::KeyTypes);
         }
         Ok((Self(b[..total].into()), &b[total..]))
@@ -132,7 +132,7 @@ impl Destination {
     pub fn synthetic(signing_pub: [u8; 32], filler: u8) -> Self {
         let mut b = vec![filler; DESTINATION_BYTES];
         b[KEYS_BYTES - 32..KEYS_BYTES].copy_from_slice(&signing_pub);
-        b[KEYS_BYTES..].copy_from_slice(&[CERT_TYPE_KEY, 0, 4, 0, 7, 0, 4]);
+        b[KEYS_BYTES..].copy_from_slice(&[CERT_TYPE_KEY, 0, 4, 0, 7, 0, 0]);
         Self(b.into())
     }
 }
@@ -242,8 +242,11 @@ mod tests {
         b[KEYS_BYTES + 4] = 11;
         assert_eq!(Destination::from_bytes(&b), Err(DestError::KeyTypes));
         let mut b = good.clone();
-        b[KEYS_BYTES + 6] = 0;
-        assert_eq!(Destination::from_bytes(&b), Err(DestError::KeyTypes));
+        b[KEYS_BYTES + 6] = 4;
+        assert!(
+            Destination::from_bytes(&b).is_ok(),
+            "crypto type is not restricted"
+        );
         let mut b = good.clone();
         b[KEYS_BYTES] = 0;
         assert_eq!(Destination::from_bytes(&b), Err(DestError::KeyTypes));

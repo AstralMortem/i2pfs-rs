@@ -198,6 +198,14 @@ impl SimStreams {
         Ok(ours)
     }
 
+    pub(super) async fn connect_b33(
+        &self,
+        signing_pub: &[u8; 32],
+    ) -> Result<DuplexStream, TransportError> {
+        let peer = self.net.lookup(&super::b33_address(signing_pub))?;
+        self.connect(&peer).await
+    }
+
     pub(super) async fn accept(&self) -> Result<Incoming, TransportError> {
         self.rx
             .lock()

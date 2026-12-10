@@ -48,7 +48,8 @@ async fn provider_b33_resolves_and_streams_echo() {
         .expect("in time")
         .expect("client");
 
-    let b33 = b33_address(&provider.local().signing_pub());
+    let provider_pub = provider.local().signing_pub();
+    let b33 = b33_address(&provider_pub);
     let resolved = timeout(SETUP, async {
         loop {
             if let Ok(d) = router.lookup(&b33).await {
@@ -69,10 +70,17 @@ async fn provider_b33_resolves_and_streams_echo() {
         s.flush().await.expect("flush");
         provider
     });
-    let mut s = timeout(SETUP, client.connect(&resolved))
-        .await
-        .expect("in time")
-        .expect("connect");
+    let signing_pub = provider_pub;
+    let mut s = timeout(SETUP, async {
+        loop {
+            match client.connect_b33(&signing_pub).await {
+                Ok(s) => return s,
+                Err(_) => tokio::time::sleep(Duration::from_secs(5)).await,
+            }
+        }
+    })
+    .await
+    .expect("encrypted LeaseSet reachable by b33");
     s.write_all(b"i2pf").await.expect("write");
     let mut back = [0u8; 4];
     timeout(SETUP, s.read_exact(&mut back))

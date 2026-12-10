@@ -202,9 +202,18 @@ impl SamSession {
                 (Some(nick), None, reply)
             }
             SessionKind::Client => {
-                let reply = control
-                    .command(&create_line("PRIMARY", &nick, saved, kind, ""))
-                    .await?;
+                // i2pd only knows the pre-3.3 name `MASTER`, and drops the control
+                // socket after a failed CREATE, so retry on a fresh connection.
+                let primary = create_line("PRIMARY", &nick, saved, kind, "");
+                let reply = match control.command(&primary).await {
+                    Err(TransportError::Sam { message, .. }) if message.contains("STYLE") => {
+                        control = Control::connect(cfg).await?;
+                        control
+                            .command(&create_line("MASTER", &nick, saved, kind, ""))
+                            .await?
+                    }
+                    other => other?,
+                };
                 let (s, d) = (format!("{nick}-s"), format!("{nick}-d"));
                 control
                     .command(&format!("SESSION ADD STYLE=STREAM ID={s}"))
@@ -238,15 +247,15 @@ impl SamSession {
             .ok_or(TransportError::Protocol("session has no stream subsession"))
     }
 
+    /// `target` is a Base64 Destination or a `.b32.i2p` name (needed for encrypted LeaseSets).
     pub(super) async fn connect(
         &self,
-        peer: &Destination,
+        target: &str,
     ) -> Result<BufReader<TcpStream>, TransportError> {
         let mut c = Control::connect(&self.cfg).await?;
         c.command(&format!(
-            "STREAM CONNECT ID={} DESTINATION={} SILENT=false",
+            "STREAM CONNECT ID={} DESTINATION={target} SILENT=false",
             self.stream_id()?,
-            peer.to_base64()
         ))
         .await?;
         Ok(c.into_stream())

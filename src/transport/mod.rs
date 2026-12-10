@@ -124,13 +124,30 @@ impl Session {
 
     async fn connect(&self, peer: &Destination) -> Result<Stream, TransportError> {
         match &self.inner {
-            Inner::Sam(s) => Ok(Stream(StreamInner::Sam(s.connect(peer).await?))),
+            Inner::Sam(s) => Ok(Stream(StreamInner::Sam(
+                s.connect(&peer.to_base64()).await?,
+            ))),
             #[cfg(any(test, feature = "sim"))]
             Inner::Sim { streams, .. } => {
                 let s = streams
                     .as_ref()
                     .ok_or(TransportError::Protocol("no stream subsession"))?;
                 Ok(Stream(StreamInner::Sim(s.connect(peer).await?)))
+            }
+        }
+    }
+
+    async fn connect_b33(&self, signing_pub: &[u8; 32]) -> Result<Stream, TransportError> {
+        match &self.inner {
+            Inner::Sam(s) => Ok(Stream(StreamInner::Sam(
+                s.connect(&b33_address(signing_pub)).await?,
+            ))),
+            #[cfg(any(test, feature = "sim"))]
+            Inner::Sim { streams, .. } => {
+                let s = streams
+                    .as_ref()
+                    .ok_or(TransportError::Protocol("no stream subsession"))?;
+                Ok(Stream(StreamInner::Sim(s.connect_b33(signing_pub).await?)))
             }
         }
     }
@@ -312,6 +329,48 @@ macro_rules! accept_method {
 }
 
 datagram_methods!(DhtSession, ClientSession);
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for super::DhtSession {}
+    impl Sealed for super::ClientSession {}
+}
+
+/// Sessions that exchange repliable datagrams (DHT and Client only).
+pub trait DatagramSocket: sealed::Sealed + Send + Sync + 'static {
+    /// This session's public Destination.
+    fn local(&self) -> &Destination;
+    /// See [`DhtSession::send_to`].
+    fn send_to(
+        &self,
+        peer: &Destination,
+        data: &[u8],
+    ) -> impl Future<Output = Result<(), TransportError>> + Send;
+    /// See [`DhtSession::recv_from`].
+    fn recv_from(
+        &self,
+    ) -> impl Future<Output = Result<(Destination, Vec<u8>), TransportError>> + Send;
+}
+
+macro_rules! datagram_socket {
+    ($($name:ident),*) => {$(
+        impl DatagramSocket for $name {
+            fn local(&self) -> &Destination {
+                &self.0.local
+            }
+
+            fn send_to(&self, peer: &Destination, data: &[u8]) -> impl Future<Output = Result<(), TransportError>> + Send {
+                self.0.send_to(peer, data)
+            }
+
+            fn recv_from(&self) -> impl Future<Output = Result<(Destination, Vec<u8>), TransportError>> + Send {
+                self.0.recv_from()
+            }
+        }
+    )*};
+}
+
+datagram_socket!(DhtSession, ClientSession);
 accept_method!(ProviderSession, SeedSession);
 
 impl ClientSession {
@@ -321,6 +380,16 @@ impl ClientSession {
     /// [`TransportError::Unreachable`] or bridge errors.
     pub async fn connect(&self, peer: &Destination) -> Result<Stream, TransportError> {
         self.0.connect(peer).await
+    }
+
+    /// Opens a stream to a peer that publishes an encrypted LeaseSet, by its signing key.
+    /// The router fetches and decrypts the blinded LeaseSet; this is how providers are reached.
+    ///
+    /// # Errors
+    /// [`TransportError::Sam`] (e.g. `CANT_REACH_PEER` while the LeaseSet is not yet
+    /// found), [`TransportError::Unreachable`], or bridge errors.
+    pub async fn connect_b33(&self, signing_pub: &[u8; 32]) -> Result<Stream, TransportError> {
+        self.0.connect_b33(signing_pub).await
     }
 }
 

@@ -154,7 +154,13 @@ mod tests {
         );
         let reply = s.providers(&key, NOW + 100);
         assert_eq!(reply.len(), 8);
-        assert_eq!(ProviderRecord::parse(&reply[0]).expect("valid").timestamp_ms, NOW + 32, "newest first");
+        assert_eq!(
+            ProviderRecord::parse(&reply[0])
+                .expect("valid")
+                .timestamp_ms,
+            NOW + 32,
+            "newest first"
+        );
         assert!(
             s.providers(&key, NOW + 25_200_000 + 100).is_empty(),
             "expired"

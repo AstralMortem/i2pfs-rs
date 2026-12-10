@@ -20,6 +20,7 @@ futures = { version = "0.3", default-features = false, features = ["std", "async
 rand_core = { version = "0.6", features = ["getrandom"] }
 rocksdb = { version = "0.25", default-features = false }
 sha2 = "0.10"
+snow = "0.9"
 subtle = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }

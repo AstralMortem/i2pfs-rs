@@ -21,8 +21,13 @@ rocksdb = { version = "0.25", default-features = false }
 sha2 = "0.10"
 subtle = "2"
 thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 zeroize = { version = "1", features = ["derive"] }
+
+[features]
+# In-memory I2P simulator for network tests (always on in unit tests).
+sim = []
 
 [lints.rust]
 unsafe_code = "forbid"

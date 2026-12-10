@@ -7,12 +7,18 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use std::sync::Arc;
+
 use clap::{Parser, Subcommand};
 use i2pfs::aci::{Aci, decode_link, encode_link};
 use i2pfs::crypto::{decode_recipient_key, encode_recipient_key};
+use i2pfs::dht::OfferRequest;
 use i2pfs::node::{Local, Node, NodeConfig, ReadKey};
+use i2pfs::replicate;
 use i2pfs::store::{NodeSecret, create_key_file, generate_node_secret, read_key_file};
 use i2pfs::transport::{Destination, Router, SamConfig};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 type Res<T = ()> = Result<T, Box<dyn Error>>;
@@ -138,19 +144,20 @@ fn bootstrap(cli: &Cli) -> Res<Vec<Destination>> {
         .collect::<Result<_, _>>()?)
 }
 
-async fn start(cli: &Cli) -> Res<Node> {
+async fn start(cli: &Cli, offers: Option<mpsc::Sender<OfferRequest>>) -> Res<Node> {
     let cfg = NodeConfig {
         data_dir: cli.data_dir.clone(),
         bootstrap: bootstrap(cli)?,
         dht: i2pfs::dht::DhtConfig::default(),
         fetch: i2pfs::anonswap::FetchConfig::default(),
         quota_bytes: cli.quota_gib << 30,
+        replication: i2pfs::replicate::ReplicationConfig::default(),
     };
     let router = Router::Sam(SamConfig {
         control: cli.sam,
         udp: cli.sam_udp,
     });
-    Ok(Node::start(cfg, router, secret(cli)?, None).await?)
+    Ok(Node::start(cfg, router, secret(cli)?, offers).await?)
 }
 
 fn local(cli: &Cli) -> Res<Local> {
@@ -168,26 +175,29 @@ fn print(line: &str) -> Res {
     Ok(())
 }
 
-async fn run(node: Node) -> Res {
+async fn run(cli: &Cli) -> Res {
+    let (offers_tx, offers_rx) = mpsc::channel(16);
+    let node = Arc::new(start(cli, Some(offers_tx)).await?);
     print(&node.dht().contact().dest.to_base64())?;
     tracing::info!(
         "node running; the line above is this node's DHT Destination for bootstrap lists"
     );
+    let tasks = [
+        replicate::spawn_offer_handler(node.clone(), offers_rx),
+        replicate::spawn_announcer(node.clone()),
+    ];
+    let seeds = replicate::resume_publications(&node)?;
     let mut refresh = tokio::time::interval(Duration::from_secs(30 * 60));
     let mut gc = tokio::time::interval(Duration::from_secs(60 * 60));
     loop {
         tokio::select! {
-            _ = refresh.tick() => {
-                node.dht().refresh().await;
-                for root in node.refresh_served()? {
-                    let _ = node.announce(&root).await;
-                }
-            }
+            _ = refresh.tick() => node.dht().refresh().await,
             _ = gc.tick() => drop(node.gc()?),
             _ = tokio::signal::ctrl_c() => break,
         }
     }
     tracing::info!("shutting down");
+    tasks.iter().chain(&seeds).for_each(JoinHandle::abort);
     node.shutdown()?;
     Ok(())
 }
@@ -228,20 +238,23 @@ async fn real_main() -> Res {
             )?;
             tracing::info!("node key created");
         }
-        Cmd::Run => run(start(&cli).await?).await?,
+        Cmd::Run => run(&cli).await?,
         Cmd::Put { file, recipients } => {
             let keys = recipients
                 .iter()
                 .map(|r| decode_recipient_key(r))
                 .collect::<Result<Vec<_>, _>>()?;
-            let (root, cap) = local(&cli)?.publish(File::open(file)?, &keys)?;
+            let local = local(&cli)?;
+            let (root, cap) = local.publish(File::open(file)?, &keys)?;
+            // Seeded by the next `i2pfs run`.
+            replicate::begin_publication(local.store(), &root)?;
             // The access link carries the ReadCap: it goes to stdout only, never to logs.
             print(&encode_link(&root, Some(&cap)))?;
         }
         Cmd::Get { link, output: path } => {
             let (root, cap) = decode_link(link.trim())?;
             let key = cap.map_or(ReadKey::Recipient, ReadKey::Cap);
-            let node = start(&cli).await?;
+            let node = start(&cli, None).await?;
             let mut out = output(path.as_deref())?;
             let result = node.retrieve(&root, key, &mut out).await;
             out.flush()?;

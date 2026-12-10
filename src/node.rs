@@ -46,6 +46,8 @@ pub struct NodeConfig {
     pub fetch: FetchConfig,
     /// Storage quota in bytes.
     pub quota_bytes: u64,
+    /// Replication and announcement policy.
+    pub replication: crate::replicate::ReplicationConfig,
 }
 
 /// Node failure.
@@ -465,6 +467,12 @@ impl Node {
         &self.dht
     }
 
+    /// Settings.
+    #[must_use]
+    pub const fn config(&self) -> &NodeConfig {
+        &self.cfg
+    }
+
     /// Local storage.
     #[must_use]
     pub fn store(&self) -> &Arc<Store> {
@@ -618,7 +626,7 @@ impl Node {
     ///
     /// # Errors
     /// [`StoreError`].
-    pub fn shutdown(self) -> Result<(), NodeError> {
+    pub fn shutdown(&self) -> Result<(), NodeError> {
         self.acceptor.abort();
         let peers: Vec<u8> = self
             .dht
@@ -652,6 +660,7 @@ mod tests {
             },
             fetch: FetchConfig::default(),
             quota_bytes: 1 << 30,
+            replication: crate::replicate::ReplicationConfig::default(),
         }
     }
 

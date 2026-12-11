@@ -258,6 +258,7 @@ mod tests {
                 quota_bytes: 1 << 30,
                 replication: ReplicationConfig::default(),
                 bandwidth: crate::sched::BandwidthConfig::unlimited(),
+                auto_bootstrap: crate::bootstrap::AutoBootstrap::default(),
             };
             nodes.push((
                 dir,

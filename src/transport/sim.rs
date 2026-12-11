@@ -87,10 +87,16 @@ impl SimNetwork {
         d
     }
 
+    pub(super) fn reuse_destination(&self, d: Destination) -> Destination {
+        self.state().all.insert(d.clone());
+        d
+    }
+
     pub(super) fn datagrams(&self, local: Destination) -> SimDatagrams {
         let (tx, rx) = mpsc::channel(QUEUE);
-        self.state().datagrams.insert(local.clone(), tx);
+        self.state().datagrams.insert(local.clone(), tx.clone());
         SimDatagrams {
+            tx,
             net: self.clone(),
             local,
             rx: AsyncMutex::new(rx),
@@ -99,8 +105,9 @@ impl SimNetwork {
 
     pub(super) fn streams(&self, local: Destination) -> SimStreams {
         let (tx, rx) = mpsc::channel(QUEUE);
-        self.state().listeners.insert(local.clone(), tx);
+        self.state().listeners.insert(local.clone(), tx.clone());
         SimStreams {
+            tx,
             net: self.clone(),
             local,
             rx: AsyncMutex::new(rx),
@@ -130,6 +137,7 @@ impl SimNetwork {
 }
 
 pub(super) struct SimDatagrams {
+    tx: mpsc::Sender<Datagram>,
     net: SimNetwork,
     local: Destination,
     rx: AsyncMutex<mpsc::Receiver<Datagram>>,
@@ -168,11 +176,19 @@ impl SimDatagrams {
 
 impl Drop for SimDatagrams {
     fn drop(&mut self) {
-        self.net.state().datagrams.remove(&self.local);
+        // A restarted session may already have re-registered the same Destination.
+        let mut s = self.net.state();
+        if s.datagrams
+            .get(&self.local)
+            .is_some_and(|t| t.same_channel(&self.tx))
+        {
+            s.datagrams.remove(&self.local);
+        }
     }
 }
 
 pub(super) struct SimStreams {
+    tx: mpsc::Sender<Incoming>,
     net: SimNetwork,
     local: Destination,
     rx: AsyncMutex<mpsc::Receiver<Incoming>>,
@@ -218,6 +234,12 @@ impl SimStreams {
 
 impl Drop for SimStreams {
     fn drop(&mut self) {
-        self.net.state().listeners.remove(&self.local);
+        let mut s = self.net.state();
+        if s.listeners
+            .get(&self.local)
+            .is_some_and(|t| t.same_channel(&self.tx))
+        {
+            s.listeners.remove(&self.local);
+        }
     }
 }

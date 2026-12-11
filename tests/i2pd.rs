@@ -140,6 +140,7 @@ async fn two_nodes_publish_and_retrieve_over_i2p() {
         quota_bytes: 1 << 30,
         replication: ReplicationConfig::default(),
         bandwidth: BandwidthConfig::default(),
+        auto_bootstrap: i2pfs::bootstrap::AutoBootstrap::default(),
     };
     let (da, db) = (
         tempfile::tempdir().expect("tmp"),

@@ -13,7 +13,7 @@ use i2pfs::node::{Local, Node, NodeConfig, ReadKey};
 use i2pfs::records::{decode_channel, encode_channel};
 use i2pfs::store::NodeSecret;
 use i2pfs::transport::{Router, SamConfig};
-use i2pfs::{app, pointer, replicate};
+use i2pfs::{app, bootstrap, pointer, replicate};
 use zeroize::Zeroizing;
 
 type Res<T = ()> = Result<T, Box<dyn Error>>;
@@ -36,6 +36,12 @@ struct Cli {
     /// Storage quota in GiB.
     #[arg(long, default_value_t = 20)]
     quota_gib: u64,
+    /// eepSite serving a signed bootstrap list (`http://<name>.i2p/…`); repeatable, added to the built-in ones.
+    #[arg(long = "bootstrap-url")]
+    bootstrap_urls: Vec<String>,
+    /// Key trusted to sign bootstrap lists (`i2pfsbk:…`); repeatable.
+    #[arg(long = "bootstrap-key")]
+    bootstrap_keys: Vec<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -83,6 +89,31 @@ enum Cmd {
     Mp {
         #[command(subcommand)]
         action: MpCmd,
+    },
+    /// Seed operators: create a list-signing key and sign bootstrap lists.
+    Bootstrap {
+        #[command(subcommand)]
+        action: BootstrapCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum BootstrapCmd {
+    /// Create a signing key file (unencrypted, mode 0600) and print its `i2pfsbk:` public key.
+    Keygen {
+        /// Where to write the secret key.
+        out: PathBuf,
+    },
+    /// Sign a list of DHT Destinations (one Base64 per line) and print the signed list.
+    Sign {
+        /// Secret key file from `keygen`.
+        #[arg(long)]
+        key: PathBuf,
+        /// Destinations file.
+        list: PathBuf,
+        /// Validity in hours (DHT addresses rotate every 48 h; at most 168).
+        #[arg(long, default_value_t = 48)]
+        valid_hours: u64,
     },
 }
 
@@ -138,11 +169,14 @@ fn parse_aci(s: &str) -> Res<Aci> {
 
 fn config(cli: &Cli) -> Res<NodeConfig> {
     let bootstrap = app::read_bootstrap(cli.bootstrap.as_deref(), &cli.data_dir)?;
-    Ok(app::node_config(
-        cli.data_dir.clone(),
-        bootstrap,
-        cli.quota_gib << 30,
-    ))
+    let mut cfg = app::node_config(cli.data_dir.clone(), bootstrap, cli.quota_gib << 30);
+    cfg.auto_bootstrap
+        .urls
+        .extend(cli.bootstrap_urls.iter().cloned());
+    for k in &cli.bootstrap_keys {
+        cfg.auto_bootstrap.keys.push(bootstrap::decode_key(k)?);
+    }
+    Ok(cfg)
 }
 
 fn router(cli: &Cli) -> Router {
@@ -248,6 +282,41 @@ async fn real_main() -> Res {
         Cmd::Recipient {
             action: RecipientCmd::New,
         } => print(&encode_recipient_key(&local(&cli)?.new_recipient_key()?))?,
+        Cmd::Bootstrap {
+            action: BootstrapCmd::Keygen { out },
+        } => {
+            let key = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+            opts.open(out)?
+                .write_all(i2pfs::aci::encode_b32(&key.to_bytes()).as_bytes())?;
+            print(&bootstrap::encode_key(&key.verifying_key()))?;
+        }
+        Cmd::Bootstrap {
+            action:
+                BootstrapCmd::Sign {
+                    key,
+                    list,
+                    valid_hours,
+                },
+        } => {
+            let seed = Zeroizing::new(std::fs::read_to_string(key)?);
+            let seed: [u8; 32] = i2pfs::aci::decode_b32(seed.trim())?
+                .as_slice()
+                .try_into()
+                .map_err(|_| "bad key file")?;
+            let dests = app::parse_bootstrap(&std::fs::read_to_string(list)?)?;
+            let hours = (*valid_hours).min(bootstrap::MAX_VALIDITY_S / 3600);
+            let expires = i2pfs::clock::unix_s() + hours * 3600;
+            let signed = bootstrap::sign_list(
+                &ed25519_dalek::SigningKey::from_bytes(&seed),
+                &dests,
+                expires,
+            );
+            io::stdout().lock().write_all(signed.as_bytes())?;
+        }
         Cmd::Mp { action: MpCmd::New } => {
             print(&encode_channel(&pointer::new_channel(
                 local(&cli)?.store(),

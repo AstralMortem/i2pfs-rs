@@ -5,21 +5,15 @@ use std::fs::File;
 use std::io::{self, BufRead, BufWriter, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
-
-use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use i2pfs::aci::{Aci, decode_link, encode_link};
 use i2pfs::crypto::{decode_recipient_key, encode_recipient_key};
-use i2pfs::dht::OfferRequest;
 use i2pfs::node::{Local, Node, NodeConfig, ReadKey};
 use i2pfs::records::{decode_channel, encode_channel};
-use i2pfs::store::{NodeSecret, create_key_file, generate_node_secret, read_key_file};
-use i2pfs::transport::{Destination, Router, SamConfig};
-use i2pfs::{pointer, replicate};
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use i2pfs::store::NodeSecret;
+use i2pfs::transport::{Router, SamConfig};
+use i2pfs::{app, pointer, replicate};
 use zeroize::Zeroizing;
 
 type Res<T = ()> = Result<T, Box<dyn Error>>;
@@ -28,7 +22,7 @@ type Res<T = ()> = Result<T, Box<dyn Error>>;
 #[command(version, about = "Anonymous content-addressed file system over I2P")]
 struct Cli {
     /// Node directory (node.key, blocks/, state/, bootstrap.txt).
-    #[arg(long, env = "I2PFS_DATA_DIR", default_value_os_t = default_data_dir())]
+    #[arg(long, env = "I2PFS_DATA_DIR", default_value_os_t = app::default_data_dir())]
     data_dir: PathBuf,
     /// SAM bridge TCP address.
     #[arg(long, default_value = "127.0.0.1:7656")]
@@ -120,14 +114,6 @@ enum RecipientCmd {
     List,
 }
 
-fn default_data_dir() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("i2pfs")
-}
-
 /// shortcut: passphrase from env or a visible stdin line; add a no-echo prompt for interactive use.
 fn passphrase() -> Res<Zeroizing<String>> {
     if let Ok(p) = std::env::var("I2PFS_PASSPHRASE") {
@@ -143,48 +129,32 @@ fn passphrase() -> Res<Zeroizing<String>> {
 }
 
 fn secret(cli: &Cli) -> Res<NodeSecret> {
-    Ok(read_key_file(
-        &cli.data_dir.join("node.key"),
-        passphrase()?.as_bytes(),
-    )?)
+    Ok(app::unlock(&cli.data_dir, passphrase()?.as_bytes())?)
 }
 
 fn parse_aci(s: &str) -> Res<Aci> {
     Ok(decode_link(s.split('#').next().unwrap_or_default())?.0)
 }
 
-fn bootstrap(cli: &Cli) -> Res<Vec<Destination>> {
-    let path = cli
-        .bootstrap
-        .clone()
-        .unwrap_or_else(|| cli.data_dir.join("bootstrap.txt"));
-    if cli.bootstrap.is_none() && !path.exists() {
-        return Ok(Vec::new());
-    }
-    let text = std::fs::read_to_string(&path)?;
-    Ok(text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(Destination::from_base64)
-        .collect::<Result<_, _>>()?)
+fn config(cli: &Cli) -> Res<NodeConfig> {
+    let bootstrap = app::read_bootstrap(cli.bootstrap.as_deref(), &cli.data_dir)?;
+    Ok(app::node_config(
+        cli.data_dir.clone(),
+        bootstrap,
+        cli.quota_gib << 30,
+    ))
 }
 
-async fn start(cli: &Cli, offers: Option<mpsc::Sender<OfferRequest>>) -> Res<Node> {
-    let cfg = NodeConfig {
-        data_dir: cli.data_dir.clone(),
-        bootstrap: bootstrap(cli)?,
-        dht: i2pfs::dht::DhtConfig::default(),
-        fetch: i2pfs::anonswap::FetchConfig::default(),
-        quota_bytes: cli.quota_gib << 30,
-        replication: i2pfs::replicate::ReplicationConfig::default(),
-        bandwidth: i2pfs::sched::BandwidthConfig::default(),
-    };
-    let router = Router::Sam(SamConfig {
+fn router(cli: &Cli) -> Router {
+    Router::Sam(SamConfig {
         control: cli.sam,
         udp: cli.sam_udp,
-    });
-    Ok(Node::start(cfg, router, secret(cli)?, offers).await?)
+    })
+}
+
+/// A node for one command (no background services).
+async fn start(cli: &Cli) -> Res<Node> {
+    Ok(Node::start(config(cli)?, router(cli), secret(cli)?, None).await?)
 }
 
 fn local(cli: &Cli) -> Res<Local> {
@@ -203,30 +173,14 @@ fn print(line: &str) -> Res {
 }
 
 async fn run(cli: &Cli) -> Res {
-    let (offers_tx, offers_rx) = mpsc::channel(16);
-    let node = Arc::new(start(cli, Some(offers_tx)).await?);
-    print(&node.dht().contact().dest.to_base64())?;
+    let services = app::Services::start(config(cli)?, router(cli), secret(cli)?).await?;
+    print(&services.node().dht().contact().dest.to_base64())?;
     tracing::info!(
         "node running; the line above is this node's DHT Destination for bootstrap lists"
     );
-    let tasks = [
-        replicate::spawn_offer_handler(node.clone(), offers_rx),
-        replicate::spawn_announcer(node.clone()),
-        pointer::spawn_republisher(node.clone()),
-    ];
-    let seeds = replicate::resume_publications(&node)?;
-    let mut refresh = tokio::time::interval(Duration::from_secs(30 * 60));
-    let mut gc = tokio::time::interval(Duration::from_secs(60 * 60));
-    loop {
-        tokio::select! {
-            _ = refresh.tick() => node.dht().refresh().await,
-            _ = gc.tick() => drop(node.gc()?),
-            _ = tokio::signal::ctrl_c() => break,
-        }
-    }
+    tokio::signal::ctrl_c().await?;
     tracing::info!("shutting down");
-    tasks.iter().chain(&seeds).for_each(JoinHandle::abort);
-    node.shutdown()?;
+    services.stop()?;
     Ok(())
 }
 
@@ -258,12 +212,8 @@ async fn real_main() -> Res {
     let cli = Cli::parse();
     match &cli.cmd {
         Cmd::Init => {
-            std::fs::create_dir_all(&cli.data_dir)?;
-            create_key_file(
-                &cli.data_dir.join("node.key"),
-                &generate_node_secret(),
-                passphrase()?.as_bytes(),
-            )?;
+            let pass = passphrase()?;
+            app::create_node(&cli.data_dir, pass.as_bytes(), pass.as_bytes())?;
             tracing::info!("node key created");
         }
         Cmd::Run => run(&cli).await?,
@@ -282,7 +232,7 @@ async fn real_main() -> Res {
         Cmd::Get { link, output: path } => {
             let (root, cap) = decode_link(link.trim())?;
             let key = cap.map_or(ReadKey::Recipient, ReadKey::Cap);
-            let node = start(&cli, None).await?;
+            let node = start(&cli).await?;
             let mut out = output(path.as_deref())?;
             let result = node.retrieve(&root, key, &mut out).await;
             out.flush()?;
@@ -314,7 +264,7 @@ async fn real_main() -> Res {
             action: MpCmd::Publish { channel, aci },
         } => {
             let (channel, target) = (decode_channel(channel)?, parse_aci(aci)?);
-            let node = start(&cli, None).await?;
+            let node = start(&cli).await?;
             let result = pointer::publish_pointer(&node, &channel, &target).await;
             node.shutdown()?;
             let (seq, stored) = result?;
@@ -324,7 +274,7 @@ async fn real_main() -> Res {
             action: MpCmd::Resolve { channel },
         } => {
             let channel = decode_channel(channel)?;
-            let node = start(&cli, None).await?;
+            let node = start(&cli).await?;
             let result = pointer::resolve_pointer(&node, &channel).await;
             node.shutdown()?;
             match result? {

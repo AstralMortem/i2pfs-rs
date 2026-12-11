@@ -17,7 +17,7 @@ clap = { version = "4", features = ["derive", "env"] }
 curve25519-dalek = "4"
 data-encoding = "2"
 ed25519-dalek = { version = "2", features = ["hazmat", "rand_core"] }
-eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"], optional = true }
+eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"], optional = true }
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"], optional = true }

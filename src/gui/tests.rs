@@ -412,3 +412,31 @@ async fn shutdown_persists_and_unlock_restarts() {
     };
     assert!(peers >= 1, "routing table restored without bootstrap.txt");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pasted_peers_join_and_are_saved() {
+    let r = router();
+    let (_da, _a, a_dest) = started(&r, None).await;
+    let (db, b, _) = started(&r, None).await;
+    b.commands
+        .send(Command::AddPeers("not a destination".into()))
+        .expect("send");
+    assert!(
+        wait(&b, error_of)
+            .await
+            .1
+            .starts_with("invalid DHT Destination")
+    );
+    b.commands
+        .send(Command::AddPeers(format!("{a_dest}\n")))
+        .expect("send");
+    let (admitted, peers) = wait(&b, |e| match e {
+        Event::PeersAdded { admitted, peers } => Some((admitted, peers)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(admitted, 1);
+    assert!(peers >= 1);
+    let saved = std::fs::read_to_string(db.path().join("bootstrap.txt")).expect("saved");
+    assert_eq!(saved.trim(), a_dest);
+}

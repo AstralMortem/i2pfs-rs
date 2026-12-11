@@ -82,6 +82,8 @@ pub enum Command {
     },
     /// Resolve any channel.
     Resolve(String),
+    /// Join the DHT through pasted DHT Destinations (one Base64 per line) and save them.
+    AddPeers(String),
     /// Stop the node.
     Shutdown,
 }
@@ -154,6 +156,13 @@ pub enum Event {
         context: &'static str,
         /// User-facing message (never contains identifiers or secrets).
         message: String,
+    },
+    /// Peers were added.
+    PeersAdded {
+        /// Destinations that answered and were admitted.
+        admitted: usize,
+        /// Verified peers now in the table.
+        peers: usize,
     },
     /// The node stopped.
     Stopped,
@@ -407,6 +416,22 @@ fn handle(cmd: Command, node: Arc<Node>, emit: Emit) {
                     }),
                     Err(e) => emit.error("resolve", e),
                 },
+            },
+            Command::AddPeers(text) => match app::parse_bootstrap(&text) {
+                Err(e) => emit.error("peers", format!("invalid DHT Destination: {e}")),
+                Ok(dests) if dests.is_empty() => {
+                    emit.error("peers", "paste at least one DHT Destination")
+                }
+                Ok(dests) => {
+                    if let Err(e) = app::save_bootstrap(&node.config().data_dir, &dests) {
+                        emit.error("peers", e);
+                    }
+                    let admitted = node.dht().bootstrap(&dests).await;
+                    emit.send(Event::PeersAdded {
+                        admitted,
+                        peers: node.dht().table_len(),
+                    });
+                }
             },
             Command::Create { .. } | Command::Unlock { .. } | Command::Shutdown => {}
         }

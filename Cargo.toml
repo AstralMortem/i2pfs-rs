@@ -17,8 +17,10 @@ clap = { version = "4", features = ["derive", "env"] }
 curve25519-dalek = "4"
 data-encoding = "2"
 ed25519-dalek = { version = "2", features = ["hazmat", "rand_core"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"], optional = true }
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"], optional = true }
 rocksdb = { version = "0.25", default-features = false }
 sha2 = "0.10"
 snow = "0.9"
@@ -30,9 +32,16 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 zeroize = { version = "1", features = ["derive"] }
 
+[[bin]]
+name = "i2pfs-gui"
+path = "src/bin/i2pfs-gui.rs"
+required-features = ["gui"]
+
 [features]
 # In-memory I2P simulator for network tests (always on in unit tests).
 sim = []
+# Desktop app (`i2pfs-gui`).
+gui = ["dep:eframe", "dep:rfd"]
 
 [lints.rust]
 unsafe_code = "forbid"

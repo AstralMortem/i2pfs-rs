@@ -538,7 +538,15 @@ mod tests {
         let complete = seed_publication(publisher, root).await.expect("seed");
         assert!(complete >= 3, "{complete} complete replicas");
 
-        let found = providers(&nodes[11].1, &root).await;
+        // Replicas announce right after their fetch completes, which can trail the seed closing.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let found = loop {
+            let found = providers(&nodes[11].1, &root).await;
+            if found.len() >= 2 || tokio::time::Instant::now() > deadline {
+                break found;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
         assert!(found.len() >= 2, "replicas announced: {}", found.len());
         assert!(
             !found.contains(&publisher.provider_contact()),

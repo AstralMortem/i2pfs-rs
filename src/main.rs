@@ -90,6 +90,8 @@ enum Cmd {
         #[command(subcommand)]
         action: MpCmd,
     },
+    /// Print this node's current DHT address (for bootstrap lists); works while `run` is active.
+    DhtAddress,
     /// Seed operators: create a list-signing key and sign bootstrap lists.
     Bootstrap {
         #[command(subcommand)]
@@ -282,6 +284,10 @@ async fn real_main() -> Res {
         }
         Cmd::Pin { aci } => local(&cli)?.pin(&parse_aci(aci)?)?,
         Cmd::Unpin { aci } => local(&cli)?.unpin(&parse_aci(aci)?)?,
+        Cmd::DhtAddress => {
+            let epoch = i2pfs::kdf::long_epoch(i2pfs::clock::unix_s());
+            print(&app::read_dht_address(&cli.data_dir, epoch)?)?;
+        }
         Cmd::Gc => {
             let n = local(&cli)?.gc()?;
             tracing::info!(released = n, "garbage collection done");

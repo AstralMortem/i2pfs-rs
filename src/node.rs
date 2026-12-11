@@ -441,6 +441,12 @@ impl Node {
         if auto.urls.is_empty() {
             return;
         }
+        if auto.keys.is_empty() {
+            tracing::warn!(
+                "bootstrap sites configured but no trusted list key; skipping (use --bootstrap-key)"
+            );
+            return;
+        }
         for url in &auto.urls {
             tracing::info!("fetching a signed bootstrap list from a configured eepSite");
             let client = match self.pool.take().await {

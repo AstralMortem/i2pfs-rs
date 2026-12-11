@@ -529,7 +529,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn seeded_publication_reaches_replicas_without_exposing_the_publisher() {
         let nodes = net(12, fast(), 1 << 30).await;
-        let publisher = &nodes[0].1;
+        // Candidates are one per bucket, so a small net can leave a node with fewer than R.
+        let (p, publisher) = nodes
+            .iter()
+            .map(|(_, n)| n)
+            .enumerate()
+            .find(|(_, n)| n.dht().replication_candidates(3, &HashSet::new()).len() >= 3)
+            .expect("a node with 3 candidate buckets");
         let content = vec![0x3C; 3 * CHUNK_SIZE];
         let (root, _cap) = publisher
             .local()
@@ -541,7 +547,7 @@ mod tests {
         // Replicas announce right after their fetch completes, which can trail the seed closing.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let found = loop {
-            let found = providers(&nodes[11].1, &root).await;
+            let found = providers(&nodes[(p + 1) % nodes.len()].1, &root).await;
             if found.len() >= 2 || tokio::time::Instant::now() > deadline {
                 break found;
             }

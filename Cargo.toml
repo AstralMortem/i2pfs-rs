@@ -21,7 +21,7 @@ eframe = { version = "0.38", default-features = false, features = ["clipboard", 
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"], optional = true }
-rocksdb = { version = "0.25", default-features = false }
+rocksdb = { version = "0.25", default-features = false, features = ["bindgen-runtime"] }
 sha2 = "0.10"
 snow = "0.9"
 subtle = "2"

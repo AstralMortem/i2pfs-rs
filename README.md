@@ -35,6 +35,31 @@ i2pfs mp resolve i2pfsmp:…
 i2pfs pin i2pfs:… / i2pfs unpin i2pfs:… / i2pfs gc
 ```
 
+### Joining the network
+
+A node joins through saved peers, `bootstrap.txt`, and, if it still has fewer than 3 peers,
+signed lists fetched over I2P from eepSites (`--bootstrap-url http://<name>.i2p/bootstrap.txt
+--bootstrap-key i2pfsbk:…`, or the built-in `http://i2pfs-bootstrap.i2p/bootstrap.txt`). A node keeps the same DHT Destination
+across restarts for its 48 h epoch.
+
+Seed operators publish a list like this (refresh it at least every 48 h):
+
+```sh
+i2pfs bootstrap keygen seed.key          # prints the i2pfsbk: key users trust
+i2pfs dht-address > dests.txt            # this node's current address (works while `run` is active)
+i2pfs bootstrap sign --key seed.key dests.txt > bootstrap.txt
+# serve bootstrap.txt from your eepSite
+```
+
+DHT addresses rotate every 48 h, picked up when the node restarts. A daily cron job on the
+seed keeps the list current:
+
+```sh
+systemctl --user restart i2pfs              # or however you run `i2pfs run`
+sleep 600                                    # let it start
+i2pfs dht-address > dests.txt && i2pfs bootstrap sign --key seed.key dests.txt > ~/i2pfs-seed/bootstrap.txt
+```
+
 `put` only stores and pins locally; the next `i2pfs run` seeds the publication to its
 first replicas through a single-use Seed session.
 

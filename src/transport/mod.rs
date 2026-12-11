@@ -181,7 +181,8 @@ impl Router {
         match self {
             Self::Sam(cfg) => {
                 let s = sam::SamSession::create(cfg, kind, saved).await?;
-                let private = matches!(kind, SessionKind::Provider).then(|| s.private.clone());
+                let private = matches!(kind, SessionKind::Provider | SessionKind::Dht)
+                    .then(|| s.private.clone());
                 Ok((
                     Session {
                         local: s.public.clone(),
@@ -192,7 +193,14 @@ impl Router {
             }
             #[cfg(any(test, feature = "sim"))]
             Self::Sim(net) => {
-                let local = net.new_destination();
+                let local = match saved {
+                    Some(p) => {
+                        net.reuse_destination(PrivateDestination::from_base64(p.expose_base64())?.1)
+                    }
+                    None => net.new_destination(),
+                };
+                let private = matches!(kind, SessionKind::Provider | SessionKind::Dht)
+                    .then(|| PrivateDestination::synthetic(&local));
                 let datagrams = matches!(kind, SessionKind::Dht | SessionKind::Client)
                     .then(|| net.datagrams(local.clone()));
                 let streams = matches!(
@@ -205,7 +213,7 @@ impl Router {
                         local,
                         inner: Inner::Sim { datagrams, streams },
                     },
-                    None,
+                    private,
                 ))
             }
         }
@@ -216,7 +224,20 @@ impl Router {
     /// # Errors
     /// [`TransportError`] from the bridge.
     pub async fn dht_session(&self) -> Result<DhtSession, TransportError> {
-        Ok(DhtSession(self.open(SessionKind::Dht, None).await?.0))
+        Ok(self.dht_session_with(None).await?.0)
+    }
+
+    /// Creates the routing session, reusing `saved` so a restart within a long epoch keeps
+    /// the same DHT address. Returns the private Destination to persist.
+    ///
+    /// # Errors
+    /// [`TransportError`] from the bridge.
+    pub async fn dht_session_with(
+        &self,
+        saved: Option<&PrivateDestination>,
+    ) -> Result<(DhtSession, Option<PrivateDestination>), TransportError> {
+        let (s, private) = self.open(SessionKind::Dht, saved).await?;
+        Ok((DhtSession(s), private))
     }
 
     /// Creates the provider session, reusing `saved` so a restart within a period keeps the

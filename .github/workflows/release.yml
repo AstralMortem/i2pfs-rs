@@ -17,7 +17,17 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Releases are cut from main only
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Release must be dispatched from main (got $GITHUB_REF)"
+          exit 1
+
   build:
+    needs: guard
     name: build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -28,35 +38,57 @@ jobs:
             os: ubuntu-latest
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            os: macos-13
           - target: aarch64-apple-darwin
             os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+    env:
+      NAME: i2pfs-${{ inputs.tag }}-${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - name: Install clang (RocksDB build)
+      - name: Point bindgen at LLVM (RocksDB)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '"LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV'
+      - name: Install build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev
+        uses: awalsh128/cache-apt-pkgs-action@v1.6.3
+        with:
+          packages: clang libclang-dev libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
+          cache-on-failure: true
       - name: Test
         run: cargo test --locked --release --target ${{ matrix.target }}
-      - name: Build
-        run: cargo build --locked --release --target ${{ matrix.target }}
-      - name: Package
+      - name: Build CLI and GUI
+        run: cargo build --locked --release --features gui --bins --target ${{ matrix.target }}
+      - name: Package (Linux, macOS)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
-          name="i2pfs-${{ inputs.tag }}-${{ matrix.target }}"
-          mkdir "$name"
-          cp "target/${{ matrix.target }}/release/i2pfs" README.md docs/compliance.md "$name/"
-          tar -czf "$name.tar.gz" "$name"
-          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          mkdir "$NAME"
+          cp target/${{ matrix.target }}/release/{i2pfs,i2pfs-gui} README.md docs/compliance.md "$NAME/"
+          tar -czf "$NAME.tar.gz" "$NAME"
+          shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory $env:NAME | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/i2pfs.exe, target/${{ matrix.target }}/release/i2pfs-gui.exe, README.md, docs/compliance.md $env:NAME
+          Compress-Archive -Path $env:NAME -DestinationPath "$env:NAME.zip"
+          $hash = (Get-FileHash "$env:NAME.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $env:NAME.zip" | Out-File -Encoding ascii "$env:NAME.zip.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: i2pfs-${{ matrix.target }}
-          path: i2pfs-${{ inputs.tag }}-${{ matrix.target }}.tar.gz*
+          path: ${{ env.NAME }}.*
           if-no-files-found: error
 
   release:

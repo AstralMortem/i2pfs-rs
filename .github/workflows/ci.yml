@@ -2,11 +2,13 @@ name: ci
 
 on:
   push:
-    branches: [main, dev]
+    branches: [dev]
   pull_request:
 
 env:
   CARGO_TERM_COLOR: always
+  # No debuginfo: roughly halves target/ (and the cache) and speeds up linking.
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   check:
@@ -16,8 +18,35 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - run: sudo apt-get update && sudo apt-get install -y clang libclang-dev
+      - uses: awalsh128/cache-apt-pkgs-action@v1.6.3
+        with:
+          packages: clang libclang-dev libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
       - uses: Swatinem/rust-cache@v2
+        with:
+          # PRs restore dev's cache but don't write their own; keeps the 10 GB quota from thrashing.
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --all-targets --features gui -- -D warnings
       - run: cargo test
+
+  # Catch platform breakage before a release does.
+  platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Point bindgen at LLVM (RocksDB)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '"LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          # RocksDB's C++ build dominates; keep it even when a later step fails.
+          cache-on-failure: true
+      - run: cargo build --locked --features gui --bins

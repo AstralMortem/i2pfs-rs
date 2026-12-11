@@ -17,11 +17,16 @@ macro_rules! redacted_debug {
 
 pub mod aci;
 pub mod anonswap;
+pub mod app;
+pub mod bootstrap;
 pub mod clock;
 pub mod consts;
 pub mod crypto;
 pub mod dag;
 pub mod dht;
+pub mod filetype;
+#[cfg(any(test, feature = "gui"))]
+pub mod gui;
 pub mod identity;
 pub mod kdf;
 pub mod node;

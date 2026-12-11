@@ -5,21 +5,15 @@ use std::fs::File;
 use std::io::{self, BufRead, BufWriter, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
-
-use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use i2pfs::aci::{Aci, decode_link, encode_link};
 use i2pfs::crypto::{decode_recipient_key, encode_recipient_key};
-use i2pfs::dht::OfferRequest;
 use i2pfs::node::{Local, Node, NodeConfig, ReadKey};
 use i2pfs::records::{decode_channel, encode_channel};
-use i2pfs::store::{NodeSecret, create_key_file, generate_node_secret, read_key_file};
-use i2pfs::transport::{Destination, Router, SamConfig};
-use i2pfs::{pointer, replicate};
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use i2pfs::store::NodeSecret;
+use i2pfs::transport::{Router, SamConfig};
+use i2pfs::{app, bootstrap, pointer, replicate};
 use zeroize::Zeroizing;
 
 type Res<T = ()> = Result<T, Box<dyn Error>>;
@@ -28,7 +22,7 @@ type Res<T = ()> = Result<T, Box<dyn Error>>;
 #[command(version, about = "Anonymous content-addressed file system over I2P")]
 struct Cli {
     /// Node directory (node.key, blocks/, state/, bootstrap.txt).
-    #[arg(long, env = "I2PFS_DATA_DIR", default_value_os_t = default_data_dir())]
+    #[arg(long, env = "I2PFS_DATA_DIR", default_value_os_t = app::default_data_dir())]
     data_dir: PathBuf,
     /// SAM bridge TCP address.
     #[arg(long, default_value = "127.0.0.1:7656")]
@@ -42,6 +36,12 @@ struct Cli {
     /// Storage quota in GiB.
     #[arg(long, default_value_t = 20)]
     quota_gib: u64,
+    /// eepSite serving a signed bootstrap list (`http://<name>.i2p/…`); repeatable, added to the built-in ones.
+    #[arg(long = "bootstrap-url")]
+    bootstrap_urls: Vec<String>,
+    /// Key trusted to sign bootstrap lists (`i2pfsbk:…`); repeatable.
+    #[arg(long = "bootstrap-key")]
+    bootstrap_keys: Vec<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -90,6 +90,33 @@ enum Cmd {
         #[command(subcommand)]
         action: MpCmd,
     },
+    /// Print this node's current DHT address (for bootstrap lists); works while `run` is active.
+    DhtAddress,
+    /// Seed operators: create a list-signing key and sign bootstrap lists.
+    Bootstrap {
+        #[command(subcommand)]
+        action: BootstrapCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum BootstrapCmd {
+    /// Create a signing key file (unencrypted, mode 0600) and print its `i2pfsbk:` public key.
+    Keygen {
+        /// Where to write the secret key.
+        out: PathBuf,
+    },
+    /// Sign a list of DHT Destinations (one Base64 per line) and print the signed list.
+    Sign {
+        /// Secret key file from `keygen`.
+        #[arg(long)]
+        key: PathBuf,
+        /// Destinations file.
+        list: PathBuf,
+        /// Validity in hours (DHT addresses rotate every 48 h; at most 168).
+        #[arg(long, default_value_t = 48)]
+        valid_hours: u64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -120,14 +147,6 @@ enum RecipientCmd {
     List,
 }
 
-fn default_data_dir() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("i2pfs")
-}
-
 /// shortcut: passphrase from env or a visible stdin line; add a no-echo prompt for interactive use.
 fn passphrase() -> Res<Zeroizing<String>> {
     if let Ok(p) = std::env::var("I2PFS_PASSPHRASE") {
@@ -143,48 +162,35 @@ fn passphrase() -> Res<Zeroizing<String>> {
 }
 
 fn secret(cli: &Cli) -> Res<NodeSecret> {
-    Ok(read_key_file(
-        &cli.data_dir.join("node.key"),
-        passphrase()?.as_bytes(),
-    )?)
+    Ok(app::unlock(&cli.data_dir, passphrase()?.as_bytes())?)
 }
 
 fn parse_aci(s: &str) -> Res<Aci> {
     Ok(decode_link(s.split('#').next().unwrap_or_default())?.0)
 }
 
-fn bootstrap(cli: &Cli) -> Res<Vec<Destination>> {
-    let path = cli
-        .bootstrap
-        .clone()
-        .unwrap_or_else(|| cli.data_dir.join("bootstrap.txt"));
-    if cli.bootstrap.is_none() && !path.exists() {
-        return Ok(Vec::new());
+fn config(cli: &Cli) -> Res<NodeConfig> {
+    let bootstrap = app::read_bootstrap(cli.bootstrap.as_deref(), &cli.data_dir)?;
+    let mut cfg = app::node_config(cli.data_dir.clone(), bootstrap, cli.quota_gib << 30);
+    cfg.auto_bootstrap
+        .urls
+        .extend(cli.bootstrap_urls.iter().cloned());
+    for k in &cli.bootstrap_keys {
+        cfg.auto_bootstrap.keys.push(bootstrap::decode_key(k)?);
     }
-    let text = std::fs::read_to_string(&path)?;
-    Ok(text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(Destination::from_base64)
-        .collect::<Result<_, _>>()?)
+    Ok(cfg)
 }
 
-async fn start(cli: &Cli, offers: Option<mpsc::Sender<OfferRequest>>) -> Res<Node> {
-    let cfg = NodeConfig {
-        data_dir: cli.data_dir.clone(),
-        bootstrap: bootstrap(cli)?,
-        dht: i2pfs::dht::DhtConfig::default(),
-        fetch: i2pfs::anonswap::FetchConfig::default(),
-        quota_bytes: cli.quota_gib << 30,
-        replication: i2pfs::replicate::ReplicationConfig::default(),
-        bandwidth: i2pfs::sched::BandwidthConfig::default(),
-    };
-    let router = Router::Sam(SamConfig {
+fn router(cli: &Cli) -> Router {
+    Router::Sam(SamConfig {
         control: cli.sam,
         udp: cli.sam_udp,
-    });
-    Ok(Node::start(cfg, router, secret(cli)?, offers).await?)
+    })
+}
+
+/// A node for one command (no background services).
+async fn start(cli: &Cli) -> Res<Node> {
+    Ok(Node::start(config(cli)?, router(cli), secret(cli)?, None).await?)
 }
 
 fn local(cli: &Cli) -> Res<Local> {
@@ -203,30 +209,14 @@ fn print(line: &str) -> Res {
 }
 
 async fn run(cli: &Cli) -> Res {
-    let (offers_tx, offers_rx) = mpsc::channel(16);
-    let node = Arc::new(start(cli, Some(offers_tx)).await?);
-    print(&node.dht().contact().dest.to_base64())?;
+    let services = app::Services::start(config(cli)?, router(cli), secret(cli)?).await?;
+    print(&services.node().dht().contact().dest.to_base64())?;
     tracing::info!(
         "node running; the line above is this node's DHT Destination for bootstrap lists"
     );
-    let tasks = [
-        replicate::spawn_offer_handler(node.clone(), offers_rx),
-        replicate::spawn_announcer(node.clone()),
-        pointer::spawn_republisher(node.clone()),
-    ];
-    let seeds = replicate::resume_publications(&node)?;
-    let mut refresh = tokio::time::interval(Duration::from_secs(30 * 60));
-    let mut gc = tokio::time::interval(Duration::from_secs(60 * 60));
-    loop {
-        tokio::select! {
-            _ = refresh.tick() => node.dht().refresh().await,
-            _ = gc.tick() => drop(node.gc()?),
-            _ = tokio::signal::ctrl_c() => break,
-        }
-    }
+    tokio::signal::ctrl_c().await?;
     tracing::info!("shutting down");
-    tasks.iter().chain(&seeds).for_each(JoinHandle::abort);
-    node.shutdown()?;
+    services.stop()?;
     Ok(())
 }
 
@@ -258,12 +248,8 @@ async fn real_main() -> Res {
     let cli = Cli::parse();
     match &cli.cmd {
         Cmd::Init => {
-            std::fs::create_dir_all(&cli.data_dir)?;
-            create_key_file(
-                &cli.data_dir.join("node.key"),
-                &generate_node_secret(),
-                passphrase()?.as_bytes(),
-            )?;
+            let pass = passphrase()?;
+            app::create_node(&cli.data_dir, pass.as_bytes(), pass.as_bytes())?;
             tracing::info!("node key created");
         }
         Cmd::Run => run(&cli).await?,
@@ -282,15 +268,26 @@ async fn real_main() -> Res {
         Cmd::Get { link, output: path } => {
             let (root, cap) = decode_link(link.trim())?;
             let key = cap.map_or(ReadKey::Recipient, ReadKey::Cap);
-            let node = start(&cli, None).await?;
+            let node = start(&cli).await?;
             let mut out = output(path.as_deref())?;
             let result = node.retrieve(&root, key, &mut out).await;
             out.flush()?;
+            drop(out);
             node.shutdown()?;
             result?;
+            if let Some(p) = path {
+                let final_path = i2pfs::filetype::add_extension(p);
+                if &final_path != p {
+                    tracing::info!(path = %final_path.display(), "saved with detected extension");
+                }
+            }
         }
         Cmd::Pin { aci } => local(&cli)?.pin(&parse_aci(aci)?)?,
         Cmd::Unpin { aci } => local(&cli)?.unpin(&parse_aci(aci)?)?,
+        Cmd::DhtAddress => {
+            let epoch = i2pfs::kdf::long_epoch(i2pfs::clock::unix_s());
+            print(&app::read_dht_address(&cli.data_dir, epoch)?)?;
+        }
         Cmd::Gc => {
             let n = local(&cli)?.gc()?;
             tracing::info!(released = n, "garbage collection done");
@@ -298,6 +295,41 @@ async fn real_main() -> Res {
         Cmd::Recipient {
             action: RecipientCmd::New,
         } => print(&encode_recipient_key(&local(&cli)?.new_recipient_key()?))?,
+        Cmd::Bootstrap {
+            action: BootstrapCmd::Keygen { out },
+        } => {
+            let key = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+            opts.open(out)?
+                .write_all(i2pfs::aci::encode_b32(&key.to_bytes()).as_bytes())?;
+            print(&bootstrap::encode_key(&key.verifying_key()))?;
+        }
+        Cmd::Bootstrap {
+            action:
+                BootstrapCmd::Sign {
+                    key,
+                    list,
+                    valid_hours,
+                },
+        } => {
+            let seed = Zeroizing::new(std::fs::read_to_string(key)?);
+            let seed: [u8; 32] = i2pfs::aci::decode_b32(seed.trim())?
+                .as_slice()
+                .try_into()
+                .map_err(|_| "bad key file")?;
+            let dests = app::parse_bootstrap(&std::fs::read_to_string(list)?)?;
+            let hours = (*valid_hours).min(bootstrap::MAX_VALIDITY_S / 3600);
+            let expires = i2pfs::clock::unix_s() + hours * 3600;
+            let signed = bootstrap::sign_list(
+                &ed25519_dalek::SigningKey::from_bytes(&seed),
+                &dests,
+                expires,
+            );
+            io::stdout().lock().write_all(signed.as_bytes())?;
+        }
         Cmd::Mp { action: MpCmd::New } => {
             print(&encode_channel(&pointer::new_channel(
                 local(&cli)?.store(),
@@ -314,7 +346,7 @@ async fn real_main() -> Res {
             action: MpCmd::Publish { channel, aci },
         } => {
             let (channel, target) = (decode_channel(channel)?, parse_aci(aci)?);
-            let node = start(&cli, None).await?;
+            let node = start(&cli).await?;
             let result = pointer::publish_pointer(&node, &channel, &target).await;
             node.shutdown()?;
             let (seq, stored) = result?;
@@ -324,7 +356,7 @@ async fn real_main() -> Res {
             action: MpCmd::Resolve { channel },
         } => {
             let channel = decode_channel(channel)?;
-            let node = start(&cli, None).await?;
+            let node = start(&cli).await?;
             let result = pointer::resolve_pointer(&node, &channel).await;
             node.shutdown()?;
             match result? {

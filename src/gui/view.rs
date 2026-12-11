@@ -534,6 +534,13 @@ impl App {
                 ui.colored_label(ui.visuals().error_fg_color, "This is not an i2pfs link");
             }
         }
+        ui.label(
+            RichText::new(
+                "Tip: save without an extension (e.g. “movie”) and the right one (.mp4, .pdf, …) is added automatically.",
+            )
+            .weak()
+            .small(),
+        );
         let ready =
             matches!(kind, LinkKind::Full | LinkKind::AciOnly) && self.downloading.is_none();
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));

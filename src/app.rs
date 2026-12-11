@@ -157,6 +157,26 @@ pub fn read_bootstrap(path: Option<&Path>, data_dir: &Path) -> Result<Vec<Destin
     Ok(parse_bootstrap(&std::fs::read_to_string(path)?)?)
 }
 
+/// Appends Destinations not yet listed to `<data_dir>/bootstrap.txt`.
+///
+/// # Errors
+/// I/O errors.
+pub fn save_bootstrap(data_dir: &Path, dests: &[Destination]) -> Result<(), AppError> {
+    let mut known = read_bootstrap(None, data_dir)?;
+    let mut text = std::fs::read_to_string(data_dir.join(BOOTSTRAP_FILE)).unwrap_or_default();
+    for d in dests {
+        if !known.contains(d) {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&d.to_base64());
+            text.push('\n');
+            known.push(d.clone());
+        }
+    }
+    Ok(std::fs::write(data_dir.join(BOOTSTRAP_FILE), text)?)
+}
+
 /// Node settings with spec defaults.
 #[must_use]
 pub fn node_config(data_dir: PathBuf, bootstrap: Vec<Destination>, quota_bytes: u64) -> NodeConfig {
@@ -298,7 +318,7 @@ mod tests {
     fn bootstrap_lists() {
         let d = Destination::synthetic([1; 32], 1);
         let text = format!("# peers\n\n  {}  \n", d.to_base64());
-        assert_eq!(parse_bootstrap(&text), Ok(vec![d]));
+        assert_eq!(parse_bootstrap(&text), Ok(vec![d.clone()]));
         assert!(parse_bootstrap("not base64!").is_err());
         let dir = tempfile::tempdir().expect("tmp");
         assert!(
@@ -310,6 +330,14 @@ mod tests {
             read_bootstrap(Some(&dir.path().join("missing")), dir.path()),
             Err(AppError::Io(_))
         ));
+        let e = Destination::synthetic([2; 32], 2);
+        save_bootstrap(dir.path(), &[d.clone(), e.clone()]).expect("save");
+        save_bootstrap(dir.path(), std::slice::from_ref(&e)).expect("save again");
+        assert_eq!(
+            read_bootstrap(None, dir.path()).expect("read"),
+            vec![d, e],
+            "appended once each"
+        );
     }
 
     fn test_cfg(dir: &Path, bootstrap: Vec<Destination>) -> NodeConfig {

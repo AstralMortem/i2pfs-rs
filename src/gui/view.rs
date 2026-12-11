@@ -53,6 +53,7 @@ pub struct App {
     point_aci: String,
     resolve_input: String,
     resolved: Option<String>,
+    peer_input: String,
     messages: Vec<String>,
 }
 
@@ -90,6 +91,7 @@ impl App {
             point_aci: String::new(),
             resolve_input: String::new(),
             resolved: None,
+            peer_input: String::new(),
             messages: Vec::new(),
         }
     }
@@ -111,6 +113,12 @@ impl App {
                 self.dht_destination = dht_destination;
             }
             Event::Status { peers } => self.peers = peers,
+            Event::PeersAdded { admitted, peers } => {
+                self.peers = peers;
+                self.note(format!(
+                    "joined through {admitted} peer(s); {peers} peer(s) known"
+                ));
+            }
             Event::Published { link } => {
                 self.publishing = false;
                 self.link = Some(link);
@@ -218,6 +226,23 @@ impl App {
                 ui.ctx().copy_text(self.dht_destination.clone());
             }
         });
+        ui.separator();
+        ui.label("Join through other nodes: paste their DHT Destinations, one per line (saved to bootstrap.txt):");
+        ui.add(
+            egui::TextEdit::multiline(&mut self.peer_input)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY),
+        );
+        if ui
+            .add_enabled(
+                !self.peer_input.trim().is_empty(),
+                egui::Button::new("Join"),
+            )
+            .clicked()
+        {
+            let text = std::mem::take(&mut self.peer_input);
+            self.send(Command::AddPeers(text));
+        }
     }
 
     fn publish_tab(&mut self, ui: &mut egui::Ui) {

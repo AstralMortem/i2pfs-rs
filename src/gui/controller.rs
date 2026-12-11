@@ -197,10 +197,9 @@ impl Emit {
     }
 
     fn error(&self, context: &'static str, e: impl std::fmt::Display) {
-        self.send(Event::Error {
-            context,
-            message: e.to_string(),
-        });
+        let message = e.to_string();
+        tracing::warn!(context, %message, "action failed");
+        self.send(Event::Error { context, message });
     }
 }
 

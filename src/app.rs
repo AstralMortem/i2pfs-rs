@@ -211,6 +211,7 @@ impl Services {
                 }
             }
         }));
+        tracing::info!("background services started");
         Ok(Self { node, tasks })
     }
 
@@ -225,6 +226,7 @@ impl Services {
     /// # Errors
     /// Storage errors.
     pub fn stop(self) -> Result<(), AppError> {
+        tracing::info!("stopping node");
         self.tasks.iter().for_each(JoinHandle::abort);
         Ok(self.node.shutdown()?)
     }

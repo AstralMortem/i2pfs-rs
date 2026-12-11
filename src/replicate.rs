@@ -176,11 +176,16 @@ pub async fn seed_publication(node: &Node, root: Aci) -> Result<usize, NodeError
         noise_static: seed.noise_public(),
     };
     let acceptor = seed.spawn_acceptor(session);
+    tracing::info!(
+        size,
+        "seed session up; waiting the publish jitter before offering"
+    );
 
     tokio::time::sleep(random_delay(cfg.publish_jitter_max)).await;
     let deadline = tokio::time::Instant::now() + cfg.seed_max;
     let mut offered_at = tokio::time::Instant::now();
-    offer(node, &root, size, &contact, cfg.factor + cfg.offer_extra).await?;
+    let accepted = offer(node, &root, size, &contact, cfg.factor + cfg.offer_extra).await?;
+    tracing::info!(accepted, target = cfg.factor, "replication offers sent");
     while seed.completions() < cfg.factor && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(200)).await;
         // Candidates may refuse or vanish: re-offer to cover the shortfall now and then.
@@ -192,6 +197,7 @@ pub async fn seed_publication(node: &Node, root: Aci) -> Result<usize, NodeError
     }
     // Stop accepting; running transfers finish on their own tasks. The Seed Destination dies with the task.
     acceptor.abort();
+    tracing::info!(complete = seed.completions(), "seed closed");
     set_publication(node.store(), &root, unix_s())?;
     if seed.completions() < cfg.factor {
         tracing::warn!(
@@ -273,6 +279,7 @@ pub fn spawn_offer_handler(
             let status = decide_offer(&node, &req, &mut accepted, unix_s()).unwrap_or(Status::Busy);
             let (root, seed) = (req.root, req.contact);
             let _ = req.reply.send(status);
+            tracing::info!(?status, "replication offer answered");
             if status == Status::Ok {
                 let node = node.clone();
                 tokio::spawn(async move {
@@ -317,7 +324,10 @@ pub async fn become_replica(
         )
         .await
         {
-            Ok(_) => break,
+            Ok(s) => {
+                tracing::info!(blocks = s.blocks, bytes = s.bytes, "replica fetch complete");
+                break;
+            }
             Err(FetchError::Stalled | FetchError::Unavailable) if attempt < 3 => {
                 attempt += 1;
                 tokio::time::sleep(cfg.fetch.stall_timeout).await;
@@ -335,6 +345,7 @@ pub async fn become_replica(
     ))?;
     node.refresh_served()?;
     tokio::time::sleep(random_delay(cfg.replication.announce_delay_max)).await;
+    tracing::info!("new replica stored; announcing after the random delay");
     node.announce(&root).await?;
     Ok(())
 }
@@ -377,6 +388,7 @@ pub async fn announce_round(node: &Arc<Node>) -> Result<usize, NodeError> {
             });
         }
     }
+    tracing::info!(roots = roots.len(), "announcement round done");
     Ok(roots.len())
 }
 
@@ -396,6 +408,11 @@ pub async fn repair(node: &Node, root: Aci) -> Result<usize, NodeError> {
     if found >= cfg.min || !node.local().is_complete(&root)? {
         return Ok(0);
     }
+    tracing::info!(
+        providers = found,
+        target = cfg.factor,
+        "repair: content under-replicated, sending offers"
+    );
     let size = total_size(node.store(), &root)?;
     offer(
         node,

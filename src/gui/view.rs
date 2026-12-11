@@ -375,7 +375,7 @@ impl App {
                             || path.display().to_string(),
                             |n| n.to_string_lossy().into_owned(),
                         );
-                        ui.label(RichText::new(format!("{name}")).strong());
+                        ui.label(RichText::new(name).strong());
                         ui.label(RichText::new(human_bytes(*size)).weak());
                         if ui.small_button("Choose another…").clicked() {
                             self.choose_publish_file();

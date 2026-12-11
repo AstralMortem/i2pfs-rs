@@ -42,6 +42,9 @@ pub enum AppError {
     /// Key file error (wrong passphrase, malformed file).
     #[error(transparent)]
     Key(#[from] KeyFileError),
+    /// No DHT address recorded for the current 48 h period.
+    #[error("no current DHT address: start the node (it rotates every 48 h)")]
+    NoAddress,
     /// Bootstrap list line is not a valid Destination.
     #[error("bootstrap list: {0}")]
     Bootstrap(#[from] DestError),
@@ -175,6 +178,36 @@ pub fn save_bootstrap(data_dir: &Path, dests: &[Destination]) -> Result<(), AppE
         }
     }
     Ok(std::fs::write(data_dir.join(BOOTSTRAP_FILE), text)?)
+}
+
+const DHT_ADDRESS_FILE: &str = "dht-address";
+
+/// Records the node's DHT Destination for its long epoch (`<epoch>\n<Base64>\n`).
+///
+/// # Errors
+/// I/O errors.
+pub fn write_dht_address(data_dir: &Path, long_epoch: u32, dest: &Destination) -> io::Result<()> {
+    std::fs::write(
+        data_dir.join(DHT_ADDRESS_FILE),
+        format!("{long_epoch}\n{}\n", dest.to_base64()),
+    )
+}
+
+/// The node's DHT Destination (Base64) if recorded for `long_epoch`.
+///
+/// # Errors
+/// [`AppError::NoAddress`] if missing, malformed or from another period.
+pub fn read_dht_address(data_dir: &Path, long_epoch: u32) -> Result<String, AppError> {
+    let text = std::fs::read_to_string(data_dir.join(DHT_ADDRESS_FILE))
+        .map_err(|_| AppError::NoAddress)?;
+    let mut lines = text.lines();
+    let epoch: Option<u32> = lines.next().and_then(|l| l.trim().parse().ok());
+    match (epoch, lines.next()) {
+        (Some(e), Some(addr)) if e == long_epoch && Destination::from_base64(addr).is_ok() => {
+            Ok(addr.trim().to_owned())
+        }
+        _ => Err(AppError::NoAddress),
+    }
 }
 
 /// Node settings with spec defaults.
@@ -313,6 +346,25 @@ mod tests {
             unlock(&d, b"wrong"),
             Err(AppError::Key(KeyFileError::BadPassphrase))
         ));
+    }
+
+    #[test]
+    fn dht_address_file_is_epoch_bound() {
+        let dir = tempfile::tempdir().expect("tmp");
+        assert!(matches!(
+            read_dht_address(dir.path(), 5),
+            Err(AppError::NoAddress)
+        ));
+        let d = Destination::synthetic([4; 32], 4);
+        write_dht_address(dir.path(), 5, &d).expect("write");
+        assert_eq!(
+            read_dht_address(dir.path(), 5).expect("current"),
+            d.to_base64()
+        );
+        assert!(
+            matches!(read_dht_address(dir.path(), 6), Err(AppError::NoAddress)),
+            "rotated away"
+        );
     }
 
     #[test]

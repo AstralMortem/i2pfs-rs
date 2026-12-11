@@ -46,8 +46,18 @@ Seed operators publish a list like this (refresh it at least every 48 h):
 
 ```sh
 i2pfs bootstrap keygen seed.key          # prints the i2pfsbk: key users trust
-i2pfs bootstrap sign --key seed.key dests.txt > bootstrap.txt   # dests.txt: DHT Destinations printed by `i2pfs run`
+i2pfs dht-address > dests.txt            # this node's current address (works while `run` is active)
+i2pfs bootstrap sign --key seed.key dests.txt > bootstrap.txt
 # serve bootstrap.txt from your eepSite
+```
+
+DHT addresses rotate every 48 h, picked up when the node restarts. A daily cron job on the
+seed keeps the list current:
+
+```sh
+systemctl --user restart i2pfs              # or however you run `i2pfs run`
+sleep 600                                    # let it start
+i2pfs dht-address > dests.txt && i2pfs bootstrap sign --key seed.key dests.txt > ~/i2pfs-seed/bootstrap.txt
 ```
 
 `put` only stores and pins locally; the next `i2pfs run` seeds the publication to its

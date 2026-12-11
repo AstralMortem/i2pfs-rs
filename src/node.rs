@@ -373,6 +373,9 @@ impl Node {
         )
         .await?;
         let dht = Dht::start(dht_session, identity, cfg.dht, offers, qos.clone());
+        // Public by design; lets `i2pfs dht-address` read it while the stores are locked.
+        crate::app::write_dht_address(&cfg.data_dir, long_epoch(now), &dht.contact().dest)
+            .map_err(|e| NodeError::Transport(TransportError::Io(e)))?;
         tracing::info!("DHT identity ready; creating Provider session");
 
         let period = provider_period(content_epoch(now));
@@ -910,6 +913,11 @@ mod tests {
             node.dht().contact().dest,
             dht_dest,
             "same DHT address within the long epoch"
+        );
+        assert_eq!(
+            crate::app::read_dht_address(dir.path(), long_epoch(unix_s())).expect("recorded"),
+            dht_dest.to_base64(),
+            "dht-address file matches the running node"
         );
         let mut out = Vec::new();
         node.local()

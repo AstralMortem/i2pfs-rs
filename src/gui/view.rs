@@ -21,12 +21,12 @@ enum Page {
 }
 
 const PAGES: [(Page, &str); 6] = [
-    (Page::Publish, "⬆  Publish"),
-    (Page::Download, "⬇  Download"),
-    (Page::Library, "☰  Library"),
-    (Page::Recipients, "🔑  Recipients"),
-    (Page::Channels, "📡  Channels"),
-    (Page::Network, "🌐  Network"),
+    (Page::Publish, "Publish"),
+    (Page::Download, "Download"),
+    (Page::Library, "Library"),
+    (Page::Recipients, "Recipients"),
+    (Page::Channels, "Channels"),
+    (Page::Network, "Network"),
 ];
 
 #[derive(PartialEq, Eq)]
@@ -279,7 +279,7 @@ impl App {
                         if !starting && self.pass.is_empty() && !ui.memory(|m| m.has_focus(r.id)) && ui.memory(|m| m.focused().is_none()) {
                             r.request_focus();
                         }
-                        ui.toggle_value(&mut self.show_pass, "👁").on_hover_text("Show passphrase");
+                        ui.toggle_value(&mut self.show_pass, "Show").on_hover_text("Show passphrase");
                     });
                     ui.end_row();
                     if creating {
@@ -375,7 +375,7 @@ impl App {
                             || path.display().to_string(),
                             |n| n.to_string_lossy().into_owned(),
                         );
-                        ui.label(RichText::new(format!("📄 {name}")).strong());
+                        ui.label(RichText::new(format!("{name}")).strong());
                         ui.label(RichText::new(human_bytes(*size)).weak());
                         if ui.small_button("Choose another…").clicked() {
                             self.choose_publish_file();
@@ -444,10 +444,10 @@ impl App {
                     let shown = if self.show_link {
                         abbreviate(&link)
                     } else {
-                        "i2pfs:••••••••••••••••".into()
+                        "i2pfs:****************".into()
                     };
                     ui.monospace(shown);
-                    ui.toggle_value(&mut self.show_link, "👁")
+                    ui.toggle_value(&mut self.show_link, "Show")
                         .on_hover_text("Show link");
                 });
                 ui.horizontal(|ui| {
@@ -477,7 +477,7 @@ impl App {
                     }
                     Some(Ok(n)) => {
                         ui.label(
-                            RichText::new(format!("✔ Copied to {n} other node(s)"))
+                            RichText::new(format!("Copied to {n} other node(s)"))
                                 .color(ok_color(ui)),
                         );
                     }
@@ -522,7 +522,7 @@ impl App {
         match kind {
             LinkKind::Empty => {}
             LinkKind::Full => {
-                ui.label(RichText::new("✔ Full link").color(ok_color(ui)));
+                ui.label(RichText::new("Full link").color(ok_color(ui)));
             }
             LinkKind::AciOnly => {
                 ui.colored_label(
@@ -571,7 +571,7 @@ impl App {
             ui.add_space(8.0);
             card(ui, |ui| {
                 ui.label(
-                    RichText::new(format!("✔ Saved {}", human_bytes(bytes))).color(ok_color(ui)),
+                    RichText::new(format!("Saved {}", human_bytes(bytes))).color(ok_color(ui)),
                 );
                 ui.horizontal(|ui| {
                     ui.monospace(path.display().to_string());
@@ -593,10 +593,10 @@ impl App {
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.library_filter)
-                    .hint_text("🔍 Filter")
+                    .hint_text("Filter")
                     .desired_width(220.0),
             );
-            if ui.button("⟳ Refresh").clicked() {
+            if ui.button("Refresh").clicked() {
                 self.send(Command::RefreshLibrary);
             }
             if ui
@@ -673,7 +673,7 @@ impl App {
             "Recipient keys",
             "Give a key to people who publish for you: they encrypt to it, and you can open their files with the short link.",
         );
-        if ui.button("＋ New recipient key").clicked() {
+        if ui.button("New recipient key").clicked() {
             self.send(Command::NewRecipient);
         }
         if self.recipients.is_empty() {
@@ -705,7 +705,7 @@ impl App {
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Your channels").strong());
-                if ui.small_button("＋ New channel").clicked() {
+                if ui.small_button("New channel").clicked() {
                     self.send(Command::NewChannel);
                 }
             });
@@ -875,9 +875,9 @@ impl App {
         ui.add_space(10.0);
         ui.label(RichText::new("i2pfs").size(22.0).strong());
         let (color, text) = if self.peers > 0 {
-            (ok_color(ui), format!("● Online · {} peers", self.peers))
+            (ok_color(ui), format!("Online · {} peers", self.peers))
         } else {
-            (ui.visuals().warn_fg_color, "● Waiting for peers".into())
+            (ui.visuals().warn_fg_color, "Waiting for peers".into())
         };
         ui.label(RichText::new(text).color(color).small());
         ui.add_space(10.0);
@@ -928,7 +928,7 @@ impl App {
                             ui.set_max_width(380.0);
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(&t.text).color(Color32::WHITE));
-                                if ui.small_button("✖").clicked() {
+                                if ui.small_button("x").clicked() {
                                     dismiss = Some(i);
                                 }
                             });

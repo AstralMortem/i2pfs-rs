@@ -558,14 +558,28 @@ mod tests {
                 .contains(&root),
             "quiet period after the seed"
         );
-        let replicas = nodes.iter().filter(|(_, n)| {
-            n.store()
-                .record(&root)
-                .ok()
-                .flatten()
-                .is_some_and(|r| r.class == Retention::Replica)
-        });
-        assert!(replicas.count() >= 3);
+        let replica_count = || {
+            nodes
+                .iter()
+                .filter(|(_, n)| {
+                    n.store()
+                        .record(&root)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|r| r.class == Retention::Replica)
+                })
+                .count()
+        };
+        // A replica records itself only after its own fetch finishes, which can trail the seed.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while replica_count() < 3 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert!(
+            replica_count() >= 3,
+            "{} replicas recorded",
+            replica_count()
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

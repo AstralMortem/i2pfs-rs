@@ -27,10 +27,9 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(180);
 const KEY_PREFIX: &str = "i2pfsbk:";
 
 /// eepSites serving signed lists, tried in order when a node has too few peers.
-/// shortcut: empty until a seed operator publishes a list; fill in before a public release.
-pub const BUILTIN_URLS: &[&str] = &[];
-/// `i2pfsbk:` keys trusted to sign those lists.
-pub const BUILTIN_KEYS: &[&str] = &[];
+pub const BUILTIN_URLS: &[&str] = &["http://i2pfs-bootstrap.i2p/bootstrap.txt"];
+/// `i2pfs bootstrap keygen` keys trusted to sign those lists.
+pub const BUILTIN_KEYS: &[&str] = &["i2pfsbk:i2fwvfsiwbhpheyji5wlkqevpd2rxbea4xscsca7omk7oqwdwowa"];
 
 /// Where to fetch a bootstrap list from and whom to trust.
 #[derive(Clone, Debug, Default)]
@@ -291,6 +290,16 @@ mod tests {
             verify_list("garbage", &trusted, NOW),
             Err(BootstrapError::Format)
         ));
+    }
+
+    #[test]
+    fn builtin_sources_parse() {
+        let b = AutoBootstrap::builtin();
+        assert_eq!(
+            (b.urls.len(), b.keys.len()),
+            (BUILTIN_URLS.len(), BUILTIN_KEYS.len())
+        );
+        assert!(b.urls.iter().all(|u| split_url(u).is_some()));
     }
 
     #[test]

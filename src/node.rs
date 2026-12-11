@@ -347,7 +347,12 @@ impl Node {
         let store = local.store.clone();
         let now = unix_s();
 
+        tracing::info!("stores opened; creating DHT session (tunnel builds can take minutes)");
         let dht_session = router.dht_session().await?;
+        tracing::info!(
+            pow_bits = cfg.dht.pow_bits,
+            "DHT session up; preparing DHT identity"
+        );
         let identity = Self::dht_identity(
             &store,
             &secret,
@@ -357,6 +362,7 @@ impl Node {
         )
         .await?;
         let dht = Dht::start(dht_session, identity, cfg.dht, offers, qos.clone());
+        tracing::info!("DHT identity ready; creating Provider session");
 
         let period = provider_period(content_epoch(now));
         let saved = Self::saved_provider_dest(&store, period)?;
@@ -369,7 +375,9 @@ impl Node {
                 .put(Namespace::Identity, PROVIDER_DEST, &Zeroizing::new(v))?;
         }
         let signing_pub = provider_session.local().signing_pub();
+        tracing::info!("Provider session up; waiting for its encrypted LeaseSet to resolve");
         Self::check_b33(&router, &signing_pub).await?;
+        tracing::info!("b33 resolution works");
 
         let provider = Provider::shaped(
             store.clone(),
@@ -397,13 +405,20 @@ impl Node {
             pool,
             acceptor,
         };
-        node.refresh_served()?;
+        let served = node.refresh_served()?.len();
 
         let mut peers = node.saved_peers()?;
         peers.extend(node.cfg.bootstrap.iter().cloned());
-        if !peers.is_empty() {
-            node.dht.bootstrap(&peers).await;
+        if peers.is_empty() {
+            tracing::warn!(
+                "no saved peers and no bootstrap list: waiting for others to contact this node"
+            );
+        } else {
+            tracing::info!(candidates = peers.len(), "joining the DHT");
+            let admitted = node.dht.bootstrap(&peers).await;
+            tracing::info!(admitted, peers = node.dht.table_len(), "DHT joined");
         }
+        tracing::info!(served, "node started");
         Ok(node)
     }
 
@@ -559,6 +574,7 @@ impl Node {
             );
             stored += client.add_provider(rec).await;
         }
+        tracing::info!(stored, "announced as provider");
         Ok(stored)
     }
 
@@ -579,14 +595,17 @@ impl Node {
             let client = self.client().await?;
             let now = unix_s();
             let epoch = content_epoch(now);
+            tracing::info!("retrieve: looking up providers");
             let mut providers = client.find_providers(root, epoch).await;
             if providers.len() < crate::consts::DHT_MIN_PROVIDERS && now % CONTENT_EPOCH_S < 1_800 {
                 providers.extend(client.find_providers(root, epoch.saturating_sub(1)).await);
             }
             providers.retain(|p| p.noise_static != self.contact.noise_static);
             if providers.is_empty() {
+                tracing::warn!("retrieve: no providers found");
                 return Err(NodeError::NoProviders);
             }
+            tracing::info!(providers = providers.len(), "retrieve: fetching blocks");
             // Decorrelate the lookup from the first HELLO.
             tokio::time::sleep(Duration::from_millis(random_below(
                 LOOKUP_TO_FETCH_JITTER_MAX_MS,
@@ -600,9 +619,21 @@ impl Node {
                 &providers,
                 self.cfg.fetch.clone(),
             )
-            .await?;
+            .await
+            .inspect(|s| {
+                tracing::info!(
+                    blocks = s.blocks,
+                    bytes = s.bytes,
+                    bad_providers = s.bad_providers,
+                    "retrieve: fetch complete"
+                )
+            })?;
+        } else {
+            tracing::info!("retrieve: content already complete locally");
         }
-        self.local.read(root, key, out)
+        let n = self.local.read(root, key, out)?;
+        tracing::info!(bytes = n, "retrieve: decrypted");
+        Ok(n)
     }
 
     /// Offline operations.
@@ -635,6 +666,7 @@ impl Node {
     /// [`StoreError`].
     pub fn gc(&self) -> Result<usize, NodeError> {
         let n = self.local.gc()?;
+        tracing::info!(released = n, "garbage collection done");
         self.refresh_served()?;
         Ok(n)
     }

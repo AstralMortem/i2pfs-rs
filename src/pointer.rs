@@ -127,7 +127,9 @@ pub async fn publish_pointer(
     o.seq = o.seq.saturating_add(1).max(unix_ms());
     o.target = Some(*target);
     save(node.store(), &o)?;
-    Ok((o.seq, put(node, &o, target).await?))
+    let stored = put(node, &o, target).await?;
+    tracing::info!(seq = o.seq, stored, "pointer published");
+    Ok((o.seq, stored))
 }
 
 /// Re-PUTs the current record of every owned channel (covers churn and epoch changes).
@@ -195,6 +197,7 @@ pub async fn resolve_pointer(
     channel: &VerifyingKey,
 ) -> Result<Option<(u64, Aci)>, NodeError> {
     let found = node.client().await?.get_mp(channel).await;
+    tracing::info!(found = found.is_some(), "pointer lookup done");
     Ok(remember(node.store(), channel, found)?)
 }
 

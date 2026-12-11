@@ -14,7 +14,8 @@ fn main() -> eframe::Result {
     let rt = tokio::runtime::Runtime::new().map_err(|e| eframe::Error::AppCreation(Box::new(e)))?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([760.0, 540.0])
+            .with_inner_size([900.0, 620.0])
+            .with_min_inner_size([680.0, 460.0])
             .with_title("i2pfs"),
         ..Default::default()
     };

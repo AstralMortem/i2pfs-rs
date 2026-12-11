@@ -188,6 +188,7 @@ pub fn node_config(data_dir: PathBuf, bootstrap: Vec<Destination>, quota_bytes: 
         quota_bytes,
         replication: ReplicationConfig::default(),
         bandwidth: BandwidthConfig::default(),
+        auto_bootstrap: crate::bootstrap::AutoBootstrap::builtin(),
     }
 }
 

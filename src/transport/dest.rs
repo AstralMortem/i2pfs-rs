@@ -162,6 +162,13 @@ impl PrivateDestination {
         Ok((Self(Zeroizing::new(s.trim().to_owned())), public))
     }
 
+    /// Simulator stand-in: the public bytes act as the private blob.
+    #[cfg(any(test, feature = "sim"))]
+    #[must_use]
+    pub fn synthetic(public: &Destination) -> Self {
+        Self(Zeroizing::new(I2P_BASE64.encode(public.as_bytes())))
+    }
+
     /// Base64 form for `SESSION CREATE … DESTINATION=`.
     #[must_use]
     pub fn expose_base64(&self) -> &str {

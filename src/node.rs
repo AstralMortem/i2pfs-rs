@@ -31,6 +31,10 @@ use crate::transport::{
 
 const POW_CACHE: &[u8] = b"dht_pow";
 const PROVIDER_DEST: &[u8] = b"provider_dest";
+/// DHT Destination, kept for its long epoch so restarts keep the same address.
+const DHT_DEST: &[u8] = b"dht_dest";
+/// Below this many verified peers, startup also tries the configured bootstrap lists.
+const MIN_PEERS: usize = 3;
 const ROUTING: &[u8] = b"table";
 const B33_CHECK: Duration = Duration::from_secs(300);
 
@@ -51,6 +55,8 @@ pub struct NodeConfig {
     pub replication: crate::replicate::ReplicationConfig,
     /// Bandwidth quotas.
     pub bandwidth: crate::sched::BandwidthConfig,
+    /// Signed eepSite lists used when saved peers and `bootstrap` are not enough.
+    pub auto_bootstrap: crate::bootstrap::AutoBootstrap,
 }
 
 /// Node failure.
@@ -348,7 +354,12 @@ impl Node {
         let now = unix_s();
 
         tracing::info!("stores opened; creating DHT session (tunnel builds can take minutes)");
-        let dht_session = router.dht_session().await?;
+        let epoch = long_epoch(now);
+        let saved_dht = Self::saved_dest(&store, DHT_DEST, epoch)?;
+        let (dht_session, private) = router.dht_session_with(saved_dht.as_ref()).await?;
+        if let Some(private) = private {
+            Self::save_dest(&store, DHT_DEST, epoch, &private)?;
+        }
         tracing::info!(
             pow_bits = cfg.dht.pow_bits,
             "DHT session up; preparing DHT identity"
@@ -365,14 +376,10 @@ impl Node {
         tracing::info!("DHT identity ready; creating Provider session");
 
         let period = provider_period(content_epoch(now));
-        let saved = Self::saved_provider_dest(&store, period)?;
+        let saved = Self::saved_dest(&store, PROVIDER_DEST, period)?;
         let (provider_session, private) = router.provider_session(saved.as_ref()).await?;
         if let Some(private) = private {
-            let mut v = period.to_le_bytes().to_vec();
-            v.extend_from_slice(private.expose_base64().as_bytes());
-            store
-                .state
-                .put(Namespace::Identity, PROVIDER_DEST, &Zeroizing::new(v))?;
+            Self::save_dest(&store, PROVIDER_DEST, period, &private)?;
         }
         let signing_pub = provider_session.local().signing_pub();
         tracing::info!("Provider session up; waiting for its encrypted LeaseSet to resolve");
@@ -418,8 +425,48 @@ impl Node {
             let admitted = node.dht.bootstrap(&peers).await;
             tracing::info!(admitted, peers = node.dht.table_len(), "DHT joined");
         }
+        if node.dht.table_len() < MIN_PEERS {
+            node.auto_bootstrap().await;
+        }
         tracing::info!(served, "node started");
         Ok(node)
+    }
+
+    /// Fetches signed lists from the configured eepSites until the node has enough peers.
+    async fn auto_bootstrap(&self) {
+        let auto = &self.cfg.auto_bootstrap;
+        if auto.urls.is_empty() {
+            return;
+        }
+        for url in &auto.urls {
+            tracing::info!("fetching a signed bootstrap list from a configured eepSite");
+            let client = match self.pool.take().await {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::warn!(error = %e, "no Client session for the bootstrap fetch");
+                    return;
+                }
+            };
+            let peers = match crate::bootstrap::fetch(&self.router, &client, url).await {
+                Ok(text) => crate::bootstrap::verify_list(&text, &auto.keys, unix_s()),
+                Err(e) => Err(e),
+            };
+            match peers {
+                Ok(peers) => {
+                    let admitted = self.dht.bootstrap(&peers).await;
+                    tracing::info!(
+                        listed = peers.len(),
+                        admitted,
+                        peers = self.dht.table_len(),
+                        "joined via bootstrap list"
+                    );
+                }
+                Err(e) => tracing::warn!(error = %e, "bootstrap list rejected"),
+            }
+            if self.dht.table_len() >= MIN_PEERS {
+                return;
+            }
+        }
     }
 
     async fn dht_identity(
@@ -448,11 +495,13 @@ impl Node {
         Ok(id)
     }
 
-    fn saved_provider_dest(
+    /// A persisted private Destination, if it was saved for this `period`.
+    fn saved_dest(
         store: &Store,
+        name: &[u8],
         period: u32,
     ) -> Result<Option<PrivateDestination>, NodeError> {
-        let Some(v) = store.state.get(Namespace::Identity, PROVIDER_DEST)? else {
+        let Some(v) = store.state.get(Namespace::Identity, name)? else {
             return Ok(None);
         };
         if v.len() < 4 || u32::from_le_bytes(v[..4].try_into().expect("4 bytes")) != period {
@@ -460,6 +509,17 @@ impl Node {
         }
         let b64 = std::str::from_utf8(&v[4..]).map_err(|_| StoreError::Corrupt)?;
         Ok(PrivateDestination::from_base64(b64).ok().map(|(p, _)| p))
+    }
+
+    fn save_dest(
+        store: &Store,
+        name: &[u8],
+        period: u32,
+        private: &PrivateDestination,
+    ) -> Result<(), NodeError> {
+        let mut v = Zeroizing::new(period.to_le_bytes().to_vec());
+        v.extend_from_slice(private.expose_base64().as_bytes());
+        Ok(store.state.put(Namespace::Identity, name, &v)?)
     }
 
     /// The spec requires refusing to run if our own `b33` does not resolve.
@@ -712,6 +772,7 @@ mod tests {
             quota_bytes: 1 << 30,
             replication: crate::replicate::ReplicationConfig::default(),
             bandwidth: crate::sched::BandwidthConfig::unlimited(),
+            auto_bootstrap: crate::bootstrap::AutoBootstrap::default(),
         }
     }
 
@@ -823,6 +884,7 @@ mod tests {
 
         let secret = Zeroizing::new(*node.secret);
         let peers_before = node.dht().table_len();
+        let dht_dest = node.dht().contact().dest;
         node.shutdown().expect("shutdown");
         drop(node);
         let started = tokio::time::Instant::now();
@@ -844,10 +906,57 @@ mod tests {
             peers_before > 0 && node.dht().table_len() > 0,
             "routing table restored"
         );
+        assert_eq!(
+            node.dht().contact().dest,
+            dht_dest,
+            "same DHT address within the long epoch"
+        );
         let mut out = Vec::new();
         node.local()
             .read(&root, ReadKey::Cap(cap), &mut out)
             .expect("local read");
         assert_eq!(out, b"keep me");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn joins_through_a_signed_eepsite_list() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (router, nodes) = net(3).await;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+        let list =
+            crate::bootstrap::sign_list(&key, &[nodes[0].1.dht().contact().dest], unix_s() + 3600);
+        // A tiny eepSite on the simulated network.
+        let (site, _) = router.provider_session(None).await.expect("site");
+        let host = site.local().b32_address();
+        tokio::spawn(async move {
+            while let Ok((_, mut s)) = crate::transport::StreamListener::accept(&site).await {
+                let mut req = [0u8; 512];
+                let _ = s.read(&mut req).await;
+                let _ = s
+                    .write_all(format!("HTTP/1.0 200 OK\r\n\r\n{list}").as_bytes())
+                    .await;
+                let _ = s.shutdown().await;
+            }
+        });
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut c = cfg(&dir, vec![]);
+        c.auto_bootstrap.urls = vec![format!("http://{host}/bootstrap.txt")];
+        c.auto_bootstrap.keys = vec![key.verifying_key()];
+        let node = Node::start(c, router.clone(), generate_node_secret(), None)
+            .await
+            .expect("start");
+        assert!(node.dht().table_len() >= 1, "joined through the list");
+
+        let dir2 = tempfile::tempdir().expect("tempdir");
+        let mut c = cfg(&dir2, vec![]);
+        c.auto_bootstrap.urls = vec![format!("http://{host}/bootstrap.txt")];
+        c.auto_bootstrap.keys =
+            vec![ed25519_dalek::SigningKey::from_bytes(&[9; 32]).verifying_key()];
+        let lonely = Node::start(c, router, generate_node_secret(), None)
+            .await
+            .expect("start");
+        assert_eq!(lonely.dht().table_len(), 0, "untrusted list ignored");
     }
 }

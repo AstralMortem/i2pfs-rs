@@ -18,6 +18,7 @@ macro_rules! redacted_debug {
 pub mod aci;
 pub mod anonswap;
 pub mod app;
+pub mod bootstrap;
 pub mod clock;
 pub mod consts;
 pub mod crypto;

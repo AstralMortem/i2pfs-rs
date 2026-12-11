@@ -501,6 +501,7 @@ mod tests {
                 quota_bytes: quota,
                 replication,
                 bandwidth: crate::sched::BandwidthConfig::unlimited(),
+                auto_bootstrap: crate::bootstrap::AutoBootstrap::default(),
             };
             let (tx, rx) = mpsc::channel(16);
             let node = Arc::new(

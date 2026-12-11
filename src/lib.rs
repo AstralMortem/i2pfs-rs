@@ -24,6 +24,7 @@ pub mod consts;
 pub mod crypto;
 pub mod dag;
 pub mod dht;
+pub mod filetype;
 #[cfg(any(test, feature = "gui"))]
 pub mod gui;
 pub mod identity;

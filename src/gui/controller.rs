@@ -490,7 +490,9 @@ async fn download(node: &Node, emit: &Emit, link: &str, dest: PathBuf) {
     drop(out);
     match result {
         Ok(bytes) => {
-            emit.send(Event::Downloaded { path: dest, bytes });
+            // No names or types travel with content: add an extension if the user gave none.
+            let path = crate::filetype::add_extension(&dest);
+            emit.send(Event::Downloaded { path, bytes });
             send_lists(node, emit);
         }
         Err(e) => {

@@ -270,8 +270,15 @@ async fn real_main() -> Res {
             let mut out = output(path.as_deref())?;
             let result = node.retrieve(&root, key, &mut out).await;
             out.flush()?;
+            drop(out);
             node.shutdown()?;
             result?;
+            if let Some(p) = path {
+                let final_path = i2pfs::filetype::add_extension(p);
+                if &final_path != p {
+                    tracing::info!(path = %final_path.display(), "saved with detected extension");
+                }
+            }
         }
         Cmd::Pin { aci } => local(&cli)?.pin(&parse_aci(aci)?)?,
         Cmd::Unpin { aci } => local(&cli)?.unpin(&parse_aci(aci)?)?,
